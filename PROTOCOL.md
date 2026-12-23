@@ -312,7 +312,7 @@ bridge without it and answers the app `machine_secrets_unsupported`. Reported as
 
 ### Bridge → Server: `providers_update`
 
-Sent mid-connection when the bridge's provider CLIs change after the `hello`: the user installs, removes or updates one, or the model versions Claude Code would run are known or change.
+Sent mid-connection when the bridge's provider CLIs change after the `hello`: the user installs, removes or updates one, or the [model versions](#additive-field-resolved_models--which-versions-claude-code-really-runs) Claude Code would run are known or change.
 
 ```json
 {
@@ -327,19 +327,31 @@ Sent mid-connection when the bridge's provider CLIs change after the `hello`: th
 
 The server refreshes the connection's advertised providers from this message, so the host application's provider list reflects what the bridge can currently run. No response is sent.
 
-The bridge re-probes its CLIs after every handshake and after a provider spawn failure (a request routed to a since-removed CLI), and emits this message only when something in it actually changed.
+The bridge re-probes its CLIs after every handshake, after a provider spawn failure (a request routed to a since-removed CLI), and when Claude Code or its settings changed on the machine (looked at once a minute). It emits this message only when the available set, a CLI's version or `resolved_models` actually changed.
 
-**`resolved_models`** (additive, on the `claude` provider, `providers_update` only): which versions Claude Code would run on that machine now.
+#### Additive field: `resolved_models` | which versions Claude Code really runs
 
 ```json
-"resolved_models": {
-  "default": "claude-opus-5-6",
-  "aliases": { "opus": "claude-opus-5-6", "haiku": "claude-haiku-5-5" },
-  "folders": [{ "path": "/home/user/project", "default": "claude-haiku-5-5" }]
+{
+  "name": "claude", "...": "...",
+  "resolved_models": {
+    "default": "claude-opus-5-6",
+    "aliases": { "opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5" },
+    "folders": [
+      { "path": "/home/user/project", "default": "claude-haiku-5-5" },
+      { "path": "/home/user/pinned", "default": "claude-opus-5-5", "aliases": { "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5" } }
+    ]
+  }
 }
 ```
 
-`default` is what a turn without `options.model` runs on (`null`: unknown), `aliases` what an alias means there today, `folders` the allowed folders whose own settings give another default. Absent means unknown: an older bridge, or a Claude Code that did not answer. The provider is stored as sent, so an update without the field removes it. The values come from the machine: check them before showing them.
+On the `claude` entry of `providers`. Asking takes the CLI most of a second, so `hello` never waits for it: on the first connection an update follows shortly after the handshake. On a reconnect `hello` carries the last known versions, and an update follows only when they changed. A server must therefore read the field from both.
+
+- `default`: the model a turn without `options.model` runs on, or `null` when Claude Code did not say.
+- `aliases`: what an alias sent as `options.model` means on this machine today. Only aliases Claude Code answered for (`opus`, `fable`, `sonnet`, `haiku`) are listed.
+- `folders`: the allowed folders whose own Claude settings give another answer. A folder that is not listed uses `default` and `aliases`. In a listed one, `default` is that folder's own (`null`: unknown, and must not be shown as the general `default`). `aliases` is present when they differ there and then replaces the general ones: an alias missing from it is unknown in that folder.
+
+Claude Code itself is asked, so its version, account and settings all count (decision 0029 in the bridge's repository). The answer is refreshed within about a minute of a Claude Code update, a settings change or a switch of account, and hourly otherwise. **Absent** means unknown: an older bridge, a Claude Code that cannot answer, or one that did not this time. A server must then drop what it had rather than keep showing it. The values come from the machine: check them before showing them.
 
 ### Bridge → Server: `posture`
 
