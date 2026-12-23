@@ -3,6 +3,14 @@
 Release notes for earlier versions are on the GitHub releases page of
 tetrixdev/laravel-ai-bridge. This file starts with 0.16.0-RC1.
 
+## [Unreleased]
+
+### Added
+
+- `resolved_models` on the `claude` provider (PROTOCOL.md, `providers_update`): the model versions a
+  machine's Claude Code would run. It was already passed through with the rest of the provider; it is
+  now documented and tested, removal included.
+
 ## [0.28.1] — 2026-12-01
 
 ### Added

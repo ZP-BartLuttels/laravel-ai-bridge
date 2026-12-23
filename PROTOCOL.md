@@ -312,7 +312,7 @@ bridge without it and answers the app `machine_secrets_unsupported`. Reported as
 
 ### Bridge → Server: `providers_update`
 
-Sent mid-connection when the bridge's set of available provider CLIs changes after the `hello` — for example, the user installs or removes a CLI while the bridge stays connected.
+Sent mid-connection when the bridge's provider CLIs change after the `hello`: the user installs, removes or updates one, or the model versions Claude Code would run are known or change.
 
 ```json
 {
@@ -327,7 +327,19 @@ Sent mid-connection when the bridge's set of available provider CLIs changes aft
 
 The server refreshes the connection's advertised providers from this message, so the host application's provider list reflects what the bridge can currently run. No response is sent.
 
-The bridge re-probes its CLIs after every handshake and after a provider spawn failure (a request routed to a since-removed CLI), and emits this message only when the available set actually changed.
+The bridge re-probes its CLIs after every handshake and after a provider spawn failure (a request routed to a since-removed CLI), and emits this message only when something in it actually changed.
+
+**`resolved_models`** (additive, on the `claude` provider, `providers_update` only): which versions Claude Code would run on that machine now.
+
+```json
+"resolved_models": {
+  "default": "claude-opus-5-6",
+  "aliases": { "opus": "claude-opus-5-6", "haiku": "claude-haiku-5-5" },
+  "folders": [{ "path": "/home/user/project", "default": "claude-haiku-5-5" }]
+}
+```
+
+`default` is what a turn without `options.model` runs on (`null`: unknown), `aliases` what an alias means there today, `folders` the allowed folders whose own settings give another default. Absent means unknown: an older bridge, or a Claude Code that did not answer. The provider is stored as sent, so an update without the field removes it. The values come from the machine: check them before showing them.
 
 ### Bridge → Server: `posture`
 

@@ -1124,6 +1124,19 @@ test('providers_update from an authenticated bridge refreshes the connection pro
     expect($this->manager->getProviders('user-1'))->toBe($newProviders);
 });
 
+test('providers_update keeps the model versions a provider reports, and drops them when it stops', function () {
+    $this->manager->addConnection('user-1', 'conn-1');
+    $claude = ['name' => 'claude', 'version' => '2.1.357', 'available' => true];
+    $versions = ['default' => 'claude-opus-5-6', 'aliases' => ['opus' => 'claude-opus-5-6'], 'folders' => [['path' => '/work', 'default' => null]]];
+    $update = fn (array $provider) => $this->messageHandler->handleMessage('conn-1', null, json_encode(['type' => MessageTypes::PROVIDERS_UPDATE, 'providers' => [$provider]]));
+
+    $update($claude + ['resolved_models' => $versions]);
+    expect($this->manager->getProviders('user-1')[0]['resolved_models'])->toBe($versions);
+
+    $update($claude);
+    expect($this->manager->getProviders('user-1')[0])->not->toHaveKey('resolved_models');
+});
+
 test('providers_update before the hello handshake is ignored', function () {
     // No addConnection() — handshake never completed.
     $rawMsg = json_encode([
