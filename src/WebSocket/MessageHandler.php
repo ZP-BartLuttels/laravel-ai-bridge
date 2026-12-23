@@ -725,6 +725,10 @@ class MessageHandler
         if (($cliAuth['revision'] ?? 0) >= 1) {
             $capabilities[] = 'cli_auth';
         }
+        // Revision 2: the sign-in for a year (`method: token`) and `cli_auth_sign_out`.
+        if (($cliAuth['revision'] ?? 0) >= 2) {
+            $capabilities[] = 'cli_auth_token';
+        }
 
         return [
             'bridge_version' => is_string($version) && $version !== '' ? mb_substr($version, 0, 64) : null,

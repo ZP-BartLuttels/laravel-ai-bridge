@@ -1449,7 +1449,20 @@ if ($auth->supported($connection)) {
 - The code passes through Laravel's HTTP client: keep request loggers away from
   `/api/cli-auth/code`, and keep the field out of your own request logging.
 
-See [PROTOCOL.md](PROTOCOL.md#signing-in-the-cli) and decision 0013.
+A bridge with `cli_auth` revision 2 can also sign in for a year and sign out:
+
+```php
+if ($auth->supportsMethod($connection, 'token')) {
+    $auth->start($connection, 'claude', 'token'); // claude setup-token; the key stays on the machine
+}
+
+$auth->signOut($connection); // poll state() for done or failed
+```
+
+The hello's `providers[]` then says how the CLI is signed in (`auth_method`: `login`, `token` or
+`null`) and, for a key the bridge saved, until when (`auth_expires_at`).
+
+See [PROTOCOL.md](PROTOCOL.md#signing-in-the-cli) and decisions 0013 and 0014.
 
 ### Listening for Tool Calls
 

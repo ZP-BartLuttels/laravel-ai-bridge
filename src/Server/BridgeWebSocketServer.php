@@ -614,6 +614,7 @@ class BridgeWebSocketServer
             $method === 'POST' && $path === '/api/cli-auth/start' => $this->apiCliAuthStart($tcpConnection, $request, $decoded),
             $method === 'POST' && $path === '/api/cli-auth/code' => $this->apiCliAuthCode($tcpConnection, $request, $decoded),
             $method === 'POST' && $path === '/api/cli-auth/cancel' => $this->apiCliAuthCancel($tcpConnection, $request, $decoded),
+            $method === 'POST' && $path === '/api/cli-auth/sign-out' => $this->apiCliAuthSignOut($tcpConnection, $request, $decoded),
             $method === 'GET' && $path === '/api/cli-auth/state' => $this->apiCliAuthState($tcpConnection, $request, $decoded),
             default => $this->httpResponse($tcpConnection, 404, [
                 'error' => 'not_found',
@@ -1425,19 +1426,38 @@ class BridgeWebSocketServer
             return;
         }
 
+        $signInMethod = is_array($body) && ($body['method'] ?? null) !== null ? $body['method'] : 'login';
+        if (! is_string($signInMethod) || ! in_array($signInMethod, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::METHODS, true)) {
+            $this->httpResponse($tcpConnection, 400, ['ok' => false, 'code' => 'not_supported', 'error' => 'The sign-in method must be one of: '.implode(', ', \Tetrix\AiBridge\CliAuth\CliAuthAttempts::METHODS).'.']);
+
+            return;
+        }
+
         $userId = $this->bridgeFor($tcpConnection, $decoded, 'cli_auth');
         if ($userId === null) {
             return;
         }
 
-        $attempt = $this->cliAuthAttempts()->begin($userId, $provider);
+        // A revision 1 bridge ignores `method` and would run the normal sign-in instead.
+        if ($signInMethod === 'token' && ! $this->cliAuthRevisionAtLeast($userId, 2)) {
+            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'update_needed', 'error' => 'This bridge cannot sign in for a year; it needs updating.']);
+
+            return;
+        }
+
+        $attempt = $this->cliAuthAttempts()->begin($userId, $provider, $signInMethod);
         if ($attempt === null) {
             $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'already_running', 'error' => 'A sign-in is already running on this machine.']);
 
             return;
         }
 
-        if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_START, 'provider' => $provider, 'attempt' => $attempt['attempt']])) {
+        $frame = ['type' => MessageTypes::CLI_AUTH_START, 'provider' => $provider, 'attempt' => $attempt['attempt']];
+        if ($signInMethod !== 'login') {
+            $frame['method'] = $signInMethod;
+        }
+
+        if (! $this->connectionManager->sendToUser($userId, $frame)) {
             $this->cliAuthAttempts()->finish($userId, 'offline');
             $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
 
@@ -1503,6 +1523,57 @@ class BridgeWebSocketServer
         }
 
         $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($attempt));
+    }
+
+    /**
+     * POST /api/cli-auth/sign-out: sign the CLI out on the machine (cli_auth revision 2). Body
+     * `{provider}`. Answers at once with `{ok, attempt, state: checking, operation: sign_out}`;
+     * poll GET /api/cli-auth/state for `done` or `failed`. 409 `update_needed` for a revision 1
+     * bridge, 409 `already_running` while a sign-in runs.
+     */
+    private function apiCliAuthSignOut(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
+    {
+        $body = json_decode((string) $request->getBody(), true);
+        $provider = is_array($body) ? ($body['provider'] ?? 'claude') : 'claude';
+        if (! is_string($provider) || ! in_array($provider, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::PROVIDERS, true)) {
+            $this->httpResponse($tcpConnection, 400, ['ok' => false, 'code' => 'not_supported', 'error' => 'Only these CLIs can be signed out: '.implode(', ', \Tetrix\AiBridge\CliAuth\CliAuthAttempts::PROVIDERS).'.']);
+
+            return;
+        }
+
+        $userId = $this->bridgeFor($tcpConnection, $decoded, 'cli_auth');
+        if ($userId === null) {
+            return;
+        }
+
+        if (! $this->cliAuthRevisionAtLeast($userId, 2)) {
+            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'update_needed', 'error' => 'This bridge cannot sign out from here; it needs updating.']);
+
+            return;
+        }
+
+        $attempt = $this->cliAuthAttempts()->begin($userId, $provider, 'login', 'sign_out');
+        if ($attempt === null) {
+            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'already_running', 'error' => 'A sign-in is already running on this machine.']);
+
+            return;
+        }
+
+        if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_SIGN_OUT, 'provider' => $provider, 'attempt' => $attempt['attempt']])) {
+            $this->cliAuthAttempts()->finish($userId, 'offline');
+            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
+
+            return;
+        }
+
+        $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($attempt));
+    }
+
+    private function cliAuthRevisionAtLeast(string $userId, int $revision): bool
+    {
+        $cliAuth = $this->connectionManager->reachableBridgeInfo($userId)['cli_auth'] ?? null;
+
+        return is_array($cliAuth) && is_int($cliAuth['revision'] ?? null) && $cliAuth['revision'] >= $revision;
     }
 
     /**

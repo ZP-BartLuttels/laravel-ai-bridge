@@ -20,3 +20,4 @@ Accepted records are binding; see [AGENTS.md](../../AGENTS.md) for the one-line 
 | [0011](0011-machine-secrets-only-with-operator-opt-in.md) | Machine secrets only for a bridge whose operator opted in; the prompt cap negotiated by its own field | accepted | 2026-11-21 |
 | [0012](0012-secret-ends-and-explicit-end-on-replace.md) | Secrets may carry an end; a replace must state it (`end_required`) | accepted | 2026-11-25 |
 | [0013](0013-relay-the-clis-own-sign-in.md) | The CLI's own sign-in is relayed; the server holds the attempt in memory and never the code | accepted | 2026-12-15 |
+| [0014](0014-the-sign-in-for-a-year-is-relayed-like-the-normal-one.md) | The sign-in for a year is relayed like the normal one, and its key never reaches the server | accepted | 2026-12-23 |

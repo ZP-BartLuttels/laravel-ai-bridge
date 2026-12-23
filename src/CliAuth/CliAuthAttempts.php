@@ -17,6 +17,9 @@ class CliAuthAttempts
 {
     public const PROVIDERS = ['claude'];
 
+    /** `login`: the CLI's own sign-in. `token`: the sign-in for a year (cli_auth revision 2). */
+    public const METHODS = ['login', 'token'];
+
     public const REASONS = ['wrong_code', 'expired', 'cancelled', 'already_running', 'not_supported', 'failed', 'offline'];
 
     /** Seconds the bridge may take to report the CLI's link before the attempt counts as failed. */
@@ -46,7 +49,7 @@ class CliAuthAttempts
      *
      * @return array<string, mixed>|null
      */
-    public function begin(string $userId, string $provider): ?array
+    public function begin(string $userId, string $provider, string $method = 'login', string $operation = 'sign_in'): ?array
     {
         $current = $this->current($userId);
         if ($current !== null && self::isRunningState($current['state'])) {
@@ -56,7 +59,9 @@ class CliAuthAttempts
         return $this->attempts[$userId] = [
             'attempt' => 'cla-'.bin2hex(random_bytes(8)),
             'provider' => $provider,
-            'state' => 'waiting_link',
+            'method' => $method,
+            'operation' => $operation,
+            'state' => $operation === 'sign_out' ? 'checking' : 'waiting_link',
             'reason' => null,
             'authorization_url' => null,
             'expires_at' => null,
@@ -187,6 +192,8 @@ class CliAuthAttempts
             'ok' => true,
             'attempt' => $attempt['attempt'],
             'provider' => $attempt['provider'],
+            'method' => $attempt['method'] ?? 'login',
+            'operation' => $attempt['operation'] ?? 'sign_in',
             'state' => $attempt['state'],
             'reason' => $attempt['reason'],
             'authorization_url' => $attempt['state'] === 'waiting_code' ? $attempt['authorization_url'] : null,

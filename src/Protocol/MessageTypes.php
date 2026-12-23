@@ -346,6 +346,9 @@ final class MessageTypes
     /** Server → bridge: stop the attempt. */
     public const CLI_AUTH_CANCEL = 'cli_auth_cancel';
 
+    /** Server → bridge (cli_auth revision 2): sign the CLI out on the machine; one `cli_auth_result`. */
+    public const CLI_AUTH_SIGN_OUT = 'cli_auth_sign_out';
+
     /** Stream event: the entire AI response is complete. */
     public const DONE = 'done';
 
@@ -431,6 +434,7 @@ final class MessageTypes
             self::CLI_AUTH_CODE,
             self::CLI_AUTH_RESULT,
             self::CLI_AUTH_CANCEL,
+            self::CLI_AUTH_SIGN_OUT,
             self::DONE,
             self::ERROR,
             self::CANCEL,
@@ -533,6 +537,7 @@ final class MessageTypes
             self::CLI_AUTH_START,
             self::CLI_AUTH_CODE,
             self::CLI_AUTH_CANCEL,
+            self::CLI_AUTH_SIGN_OUT,
             self::CANCEL,
         ];
     }

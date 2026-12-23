@@ -2236,6 +2236,15 @@ and never asks for a password. Only `claude` is supported; any other provider is
 One attempt per machine at a time; the bridge stops one after 10 minutes. Neither side logs the
 link or the code.
 
+Revision 2 (`cli_auth: {revision: 2}`, capability `cli_auth_token`) adds the sign-in for a year
+and signing out. `cli_auth_start` may carry `method: "token"`: the bridge runs `claude setup-token`
+in a pseudo-terminal of its own and keeps the key it prints on the machine, in its token file; the
+key never travels over the connection. `providers[]` may then carry `auth_method` (`login`,
+`token` or `null`) and `auth_expires_at` (ISO 8601 UTC, the bridge's own count of saved plus 365
+days, `null` for a key it did not save). A revision 1 bridge ignores `method` and would run the
+normal sign-in, so the serve process refuses `method: "token"` and the sign-out for it with 409
+`update_needed`.
+
 ### Server → Bridge
 
 - `cli_auth_start {provider, attempt}`: start an attempt. `attempt` is the server's id, 1 to 128
@@ -2243,6 +2252,9 @@ link or the code.
 - `cli_auth_code {provider, attempt, code}`: the code the person pasted, one line, passed to the
   CLI exactly as given (it may contain `#`).
 - `cli_auth_cancel {provider, attempt}`: stop the attempt.
+- `cli_auth_start` gains `method` (revision 2): `login` (absent means `login`) or `token`.
+- `cli_auth_sign_out {provider, attempt}` (revision 2): sign the CLI out on the machine, its key
+  and its own sign-in; answered with one `cli_auth_result`.
 
 ### Bridge → Server
 
@@ -2261,8 +2273,13 @@ reason `offline`.
 
 Internal API (relay token):
 
-- `POST /api/cli-auth/start {provider}`: answers at once `{ok, attempt, state: waiting_link}`;
-  409 `already_running`, 409 `cli_auth_unsupported`, 404 `not_connected`, 400 `not_supported`.
+- `POST /api/cli-auth/start {provider, method?}`: answers at once `{ok, attempt, method,
+  operation: sign_in, state: waiting_link}`; 409 `already_running`, 409 `cli_auth_unsupported`,
+  409 `update_needed` (`method: token` on a revision 1 bridge), 404 `not_connected`, 400
+  `not_supported` (another provider or method).
+- `POST /api/cli-auth/sign-out {provider}`: sends `cli_auth_sign_out` and answers at once
+  `{ok, attempt, operation: sign_out, state: checking}`; poll the state for `done` or `failed`.
+  409 `update_needed` on a revision 1 bridge, 409 `already_running` while a sign-in runs.
 - `GET /api/cli-auth/state`: `{ok, state, attempt?, provider?, reason?, authorization_url?,
   expires_at?}`, `state: none` when nothing ran. The link is present only in `waiting_code`.
 - `POST /api/cli-auth/code {attempt, code}`: sends `cli_auth_code` and answers `state: checking`;
@@ -2272,11 +2289,13 @@ Internal API (relay token):
   answers `failed` with reason `cancelled`; a finished attempt is left as it is.
 
 `AiBridge::cliAuth()` (`CliAuth\MachineCliAuth`), for a `Connection` the caller already
-resolved through its own scope: `supported($connection)`, `start($connection, $provider =
-'claude')`, `state($connection)`, `code($connection, $attempt, $code)` and `cancel($connection,
-$attempt = null)`. Each answers `{ok, ...}` and never throws; every start, code and cancel fires
-`MachineCliAuthAttempted` and writes one info log line `AI Bridge: CLI sign-in <op>`, never with
-the link or the code. See decision 0013.
+resolved through its own scope: `supported($connection)`, `supportsMethod($connection,
+$method)`, `start($connection, $provider = 'claude', $method = 'login')`, `state($connection)`,
+`code($connection, $attempt, $code)`, `cancel($connection, $attempt = null)` and
+`signOut($connection, $provider = 'claude')`. Each answers `{ok, ...}` and never throws; every
+start, code, cancel and sign-out fires `MachineCliAuthAttempted` (with `method` for a start) and
+writes one info log line `AI Bridge: CLI sign-in <op>`, never with the link, the code or a key.
+See decisions 0013 and 0014.
 
 ---
 

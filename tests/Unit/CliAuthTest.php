@@ -43,7 +43,7 @@ function cliAuthRig(): object
         return true;
     });
 
-    foreach (['on' => ['cli_auth' => ['revision' => 1]], 'off' => []] as $name => $fields) {
+    foreach (['on' => ['cli_auth' => ['revision' => 1]], 'off' => [], 'year' => ['cli_auth' => ['revision' => 2]]] as $name => $fields) {
         $rig->manager->addConnection("key-{$name}", "conn-{$name}", "socket-{$name}");
         $rig->handler->handleMessage("conn-{$name}", null, json_encode(['type' => 'hello', 'version' => '0.1', 'providers' => []] + $fields));
     }
@@ -243,5 +243,95 @@ describe('AiBridge::cliAuth()', function () {
         Http::fake(['*/api/cli-auth/start' => fn () => throw new \Illuminate\Http\Client\ConnectionException('down')]);
 
         expect(AiBridge::cliAuth()->start($this->connection))->toMatchArray(['ok' => false, 'code' => 'unreachable']);
+    });
+});
+
+describe('the sign-in for a year and signing out (revision 2)', function () {
+    it('turns revision 2 into the cli_auth_token capability, revision 1 not', function () {
+        expect(MessageHandler::bridgeInfoFromHello(['cli_auth' => ['revision' => 2]])['capabilities'])->toContain('cli_auth')->toContain('cli_auth_token')
+            ->and(MessageHandler::bridgeInfoFromHello(['cli_auth' => ['revision' => 1]])['capabilities'])->not->toContain('cli_auth_token');
+    });
+
+    it('starts a sign-in for a year with method token on a revision 2 bridge', function () {
+        $rig = cliAuthRig();
+
+        $start = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-year');
+        expect($start['status'])->toBe(200)->and($start['body']['method'])->toBe('token')->and($start['body']['operation'])->toBe('sign_in')
+            ->and($rig->sent)->toBe([['type' => 'cli_auth_start', 'provider' => 'claude', 'attempt' => $start['body']['attempt'], 'method' => 'token']]);
+    });
+
+    it('refuses the sign-in for a year on a revision 1 bridge, which would run the normal one', function () {
+        $rig = cliAuthRig();
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-on'))
+            ->toMatchArray(['status' => 409, 'body' => ['ok' => false, 'code' => 'update_needed', 'error' => 'This bridge cannot sign in for a year; it needs updating.']])
+            ->and($rig->sent)->toBe([]);
+    });
+
+    it('refuses a method it does not know', function () {
+        $rig = cliAuthRig();
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'password'], 'key-year')['body']['code'])->toBe('not_supported')
+            ->and($rig->sent)->toBe([]);
+    });
+
+    it('signs out: sends cli_auth_sign_out, waits, and reports done from the result', function () {
+        $rig = cliAuthRig();
+
+        $out = cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year');
+        $attempt = $out['body']['attempt'];
+        expect($out['status'])->toBe(200)->and($out['body']['state'])->toBe('checking')->and($out['body']['operation'])->toBe('sign_out')
+            ->and($rig->sent)->toBe([['type' => 'cli_auth_sign_out', 'provider' => 'claude', 'attempt' => $attempt]]);
+
+        ($rig->from)('conn-year', ['type' => 'cli_auth_result', 'provider' => 'claude', 'attempt' => $attempt, 'ok' => true]);
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-year')['body'])->toMatchArray(['state' => 'done', 'operation' => 'sign_out']);
+    });
+
+    it('refuses a sign-out on a revision 1 bridge and while a sign-in runs', function () {
+        $rig = cliAuthRig();
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-on')['body']['code'])->toBe('update_needed');
+
+        cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-year');
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year')['body']['code'])->toBe('already_running');
+    });
+});
+
+describe('AiBridge::cliAuth(), revision 2', function () {
+    beforeEach(function () {
+        $this->connection = Connection::create(['type' => Connection::TYPE_BRIDGE, 'connection_key' => 'key-on', 'name' => 'laptop']);
+    });
+
+    it('supports a method only when the bridge announced it', function (array $capabilities, string $method, bool $supported) {
+        Http::fake(['*/api/status' => Http::response(['connected' => true, 'providers' => [], 'bridge' => ['capabilities' => $capabilities]])]);
+
+        expect(AiBridge::cliAuth()->supportsMethod($this->connection, $method))->toBe($supported);
+    })->with([
+        'login on revision 1' => [['cli_auth'], 'login', true],
+        'token on revision 1' => [['cli_auth'], 'token', false],
+        'token on revision 2' => [['cli_auth', 'cli_auth_token'], 'token', true],
+    ]);
+
+    it('relays the method and the sign-out, with the method in the event and the log line', function () {
+        Http::fake([
+            '*/api/cli-auth/start' => Http::response(['ok' => true, 'attempt' => 'cla-1', 'state' => 'waiting_link', 'method' => 'token']),
+            '*/api/cli-auth/sign-out' => Http::response(['ok' => true, 'attempt' => 'cla-2', 'state' => 'checking', 'operation' => 'sign_out']),
+        ]);
+        $events = [];
+        Event::listen(MachineCliAuthAttempted::class, function (MachineCliAuthAttempted $e) use (&$events) {
+            $events[] = [$e->operation, $e->method, $e->outcome];
+        });
+        $logs = [];
+        Log::listen(function (MessageLogged $e) use (&$logs) {
+            $logs[] = $e->context['method'] ?? null;
+        });
+
+        AiBridge::cliAuth()->start($this->connection, 'claude', 'token');
+        AiBridge::cliAuth()->signOut($this->connection);
+
+        expect($events)->toBe([['start', 'token', 'ok'], ['sign_out', null, 'ok']])
+            ->and($logs)->toContain('token');
+        Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/api/cli-auth/start') && $r->data() === ['provider' => 'claude', 'method' => 'token']);
+        Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/api/cli-auth/sign-out') && $r->data() === ['provider' => 'claude']);
     });
 });

@@ -31,7 +31,7 @@ use Tetrix\AiBridge\Upstreams\UpstreamClient;
  * (for `failed`: `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`,
  * `failed`, `offline`), `authorization_url` (only in `waiting_code`) and `expires_at`.
  *
- * Every start, code and cancel fires MachineCliAuthAttempted and writes one info log line
+ * Every start, code, cancel and sign-out fires MachineCliAuthAttempted and writes one info log line
  * (operation, connection, provider, attempt, outcome), so a host can keep an audit trail.
  *
  * Works from any process except the serve process itself, like AiBridge::secrets(). Takes a
@@ -54,16 +54,43 @@ class MachineCliAuth
     }
 
     /**
-     * Start the CLI's sign-in. Answers at once with `{ok, attempt, state: waiting_link}`; poll
-     * state() for the link.
+     * Whether this connection's bridge can run `$method`: `login` with `cli_auth`, `token` (the
+     * sign-in for a year) and sign-out with cli_auth revision 2.
+     */
+    public function supportsMethod(Connection $connection, string $method): bool
+    {
+        $status = $this->status->for($connection);
+        $needs = $method === 'login' ? 'cli_auth' : 'cli_auth_token';
+
+        return $status['connected'] === true && in_array($needs, $status['capabilities'], true);
+    }
+
+    /**
+     * Start the CLI's sign-in, `login` (its own) or `token` (for a year). Answers at once with
+     * `{ok, attempt, state: waiting_link}`; poll state() for the link.
      *
      * @return array<string, mixed>
      */
-    public function start(Connection $connection, string $provider = 'claude'): array
+    public function start(Connection $connection, string $provider = 'claude', string $method = 'login'): array
     {
         $started = microtime(true);
-        $answer = $this->relay($connection, 'POST', '/api/cli-auth/start', ['provider' => $provider]);
-        $this->audit($connection, 'start', $provider, is_string($answer['attempt'] ?? null) ? $answer['attempt'] : null, $answer, $started);
+        $answer = $this->relay($connection, 'POST', '/api/cli-auth/start', ['provider' => $provider, 'method' => $method]);
+        $this->audit($connection, 'start', $provider, is_string($answer['attempt'] ?? null) ? $answer['attempt'] : null, $answer, $started, $method);
+
+        return $answer;
+    }
+
+    /**
+     * Sign the CLI out on the machine: its key for a year and its own sign-in. Answers at once
+     * with `{ok, attempt, state: checking}`; poll state() for `done` or `failed`.
+     *
+     * @return array<string, mixed>
+     */
+    public function signOut(Connection $connection, string $provider = 'claude'): array
+    {
+        $started = microtime(true);
+        $answer = $this->relay($connection, 'POST', '/api/cli-auth/sign-out', ['provider' => $provider]);
+        $this->audit($connection, 'sign_out', $provider, is_string($answer['attempt'] ?? null) ? $answer['attempt'] : null, $answer, $started);
 
         return $answer;
     }
@@ -113,7 +140,7 @@ class MachineCliAuth
     /**
      * @param  array<string, mixed>  $answer
      */
-    private function audit(Connection $connection, string $operation, string $provider, ?string $attempt, array $answer, float $started): void
+    private function audit(Connection $connection, string $operation, string $provider, ?string $attempt, array $answer, float $started, ?string $method = null): void
     {
         $outcome = ($answer['ok'] ?? false) === true ? 'ok' : (is_string($answer['code'] ?? null) ? $answer['code'] : 'failed');
         $userId = self::authUserId();
@@ -126,6 +153,7 @@ class MachineCliAuth
                 'connection_id' => $connection->id,
                 'user_id' => $userId,
                 'provider' => $provider,
+                'method' => $method,
                 'attempt' => $attempt,
                 'outcome' => $outcome,
                 'duration_ms' => $durationMs,
@@ -135,7 +163,7 @@ class MachineCliAuth
         }
 
         try {
-            MachineCliAuthAttempted::dispatch($userId, (int) $connection->id, $operation, $provider, $attempt, $outcome, $durationMs);
+            MachineCliAuthAttempted::dispatch($userId, (int) $connection->id, $operation, $provider, $attempt, $outcome, $durationMs, $method);
         } catch (\Throwable $e) {
             try {
                 Log::warning('AI Bridge: a MachineCliAuthAttempted listener failed', ['error' => $e::class]);
