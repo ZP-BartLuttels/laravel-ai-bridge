@@ -24,7 +24,7 @@ command and relay the link and the code (its `hello.cli_auth`).
   other is answered `cli_auth_unsupported` without a frame being sent.
 - The serve process holds the attempt in memory, one per connection. It is not written to the
   database or the cache: it only matters for the minutes the person is signing in, and a restart
-  loses it harmlessly (the person starts again).
+  loses it harmlessly (the person starts again, and the bridge then ends the forgotten attempt).
 - The link is returned by the state endpoint only while the attempt waits for the code. The code
   is passed to the bridge unchanged and kept nowhere. Neither appears in a log line or an event.
 - Every start, code and cancel fires `MachineCliAuthAttempted` and writes one log line, so a host

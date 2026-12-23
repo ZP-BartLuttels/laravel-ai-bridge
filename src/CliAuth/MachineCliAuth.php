@@ -29,7 +29,7 @@ use Tetrix\AiBridge\Upstreams\UpstreamClient;
  * Every method answers an array `{ok: bool, ...}` and never throws. state() carries `state`
  * (`none`, `waiting_link`, `waiting_code`, `checking`, `done`, `failed`), `attempt`, `reason`
  * (for `failed`: `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`,
- * `failed`, `offline`), `authorization_url` (only in `waiting_code`) and `expires_at`.
+ * `environment_key`, `failed`, `offline`), `authorization_url` (only in `waiting_code`) and `expires_at`.
  *
  * Every start, code, cancel and sign-out fires MachineCliAuthAttempted and writes one info log line
  * (operation, connection, provider, attempt, outcome), so a host can keep an audit trail.
@@ -124,7 +124,7 @@ class MachineCliAuth
     }
 
     /**
-     * Stop the running attempt, if any.
+     * Stop the running sign-in, if any. A sign-out is not stopped.
      *
      * @return array<string, mixed>
      */

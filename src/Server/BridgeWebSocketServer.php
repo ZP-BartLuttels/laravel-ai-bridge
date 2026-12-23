@@ -1469,7 +1469,8 @@ class BridgeWebSocketServer
 
     /**
      * POST /api/cli-auth/code: hand the person's code to the running attempt. Body
-     * `{attempt, code}`; the code goes to the bridge unchanged and is never logged or kept.
+     * `{attempt, code}`; the code goes to the bridge without the spaces around it, otherwise
+     * unchanged, and is never logged or kept.
      * 409 `expired` when the attempt is not waiting for a code.
      */
     private function apiCliAuthCode(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
@@ -1477,7 +1478,8 @@ class BridgeWebSocketServer
         $body = json_decode((string) $request->getBody(), true);
         $body = is_array($body) ? $body : [];
         $code = $body['code'] ?? null;
-        if (! is_string($code) || trim($code) === '' || strlen($code) > 4096 || preg_match('/[\r\n]/', $code) === 1) {
+        $code = is_string($code) ? trim($code) : '';
+        if ($code === '' || strlen($code) > 4096 || preg_match('/[\x00-\x1f\x7f]/', $code) === 1) {
             $this->httpResponse($tcpConnection, 400, ['ok' => false, 'code' => 'wrong_code', 'error' => 'The code must be one line of text.']);
 
             return;
@@ -1495,7 +1497,7 @@ class BridgeWebSocketServer
             return;
         }
 
-        if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CODE, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt'], 'code' => trim($code)])) {
+        if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CODE, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt'], 'code' => $code])) {
             $this->cliAuthAttempts()->finish($userId, 'offline');
             $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
 
@@ -1507,8 +1509,8 @@ class BridgeWebSocketServer
     }
 
     /**
-     * POST /api/cli-auth/cancel: stop the running attempt, if any. Body `{attempt?}`. Answers
-     * the attempt's state; one that already finished is left as it is.
+     * POST /api/cli-auth/cancel: stop the running sign-in, if any. Body `{attempt?}`. Answers
+     * the attempt's state; one that already finished, and a sign-out, is left as it is.
      */
     private function apiCliAuthCancel(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
     {
@@ -1517,7 +1519,7 @@ class BridgeWebSocketServer
         $wanted = is_array($body) && is_string($body['attempt'] ?? null) ? $body['attempt'] : null;
         $attempt = $userId === '' ? null : $this->cliAuthAttempts()->current($userId);
 
-        if ($attempt !== null && \Tetrix\AiBridge\CliAuth\CliAuthAttempts::isRunningState($attempt['state']) && ($wanted === null || $wanted === $attempt['attempt'])) {
+        if ($attempt !== null && \Tetrix\AiBridge\CliAuth\CliAuthAttempts::isRunningState($attempt['state']) && $attempt['operation'] === 'sign_in' && ($wanted === null || $wanted === $attempt['attempt'])) {
             $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CANCEL, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt']]);
             $attempt = $this->cliAuthAttempts()->finish($userId, 'cancelled');
         }

@@ -297,6 +297,46 @@ describe('the sign-in for a year and signing out (revision 2)', function () {
     });
 });
 
+describe('an attempt that ends late or oddly', function () {
+    it('gives the bridge its time to answer a code that came in the last minute, and then fails', function () {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        ($rig->from)('conn-on', ['type' => 'cli_auth_required', 'attempt' => $attempt, 'authorization_url' => CLI_AUTH_LINK]);
+        $rig->now += CliAuthAttempts::ATTEMPT_TIMEOUT - 5;
+        cliAuthCall($rig, 'POST', '/api/cli-auth/code', ['attempt' => $attempt, 'code' => CLI_AUTH_CODE]);
+
+        $rig->now += 100;
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body']['state'])->toBe('checking');
+        $rig->now += CliAuthAttempts::CHECK_TIMEOUT;
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body'])->toMatchArray(['state' => 'failed', 'reason' => 'failed']);
+    });
+
+    it('does not call a sign-out cancelled: the machine finishes it', function () {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year')['body']['attempt'];
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/cancel', ['attempt' => $attempt], 'key-year')['body'])->toMatchArray(['state' => 'checking', 'operation' => 'sign_out'])
+            ->and($rig->sent)->toHaveCount(1);
+    });
+
+    it('passes on why a key in the bridge\'s own environment stands in the way', function () {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        ($rig->from)('conn-on', ['type' => 'cli_auth_result', 'attempt' => $attempt, 'ok' => false, 'reason' => 'environment_key']);
+
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body'])->toMatchArray(['state' => 'failed', 'reason' => 'environment_key']);
+    });
+
+    it('never sends a code with a control character, which a terminal would act on', function (string $code) {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        ($rig->from)('conn-on', ['type' => 'cli_auth_required', 'attempt' => $attempt, 'authorization_url' => CLI_AUTH_LINK]);
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/code', ['attempt' => $attempt, 'code' => $code])['body']['code'])->toBe('wrong_code')
+            ->and($rig->sent)->toHaveCount(1);
+    })->with(["abc\x03def", "\x1b[2Jabc"]);
+});
+
 describe('AiBridge::cliAuth(), revision 2', function () {
     beforeEach(function () {
         $this->connection = Connection::create(['type' => Connection::TYPE_BRIDGE, 'connection_key' => 'key-on', 'name' => 'laptop']);

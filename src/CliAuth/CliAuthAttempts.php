@@ -20,13 +20,16 @@ class CliAuthAttempts
     /** `login`: the CLI's own sign-in. `token`: the sign-in for a year (cli_auth revision 2). */
     public const METHODS = ['login', 'token'];
 
-    public const REASONS = ['wrong_code', 'expired', 'cancelled', 'already_running', 'not_supported', 'failed', 'offline'];
+    public const REASONS = ['wrong_code', 'expired', 'cancelled', 'already_running', 'not_supported', 'environment_key', 'failed', 'offline'];
 
     /** Seconds the bridge may take to report the CLI's link before the attempt counts as failed. */
     public const LINK_TIMEOUT = 60;
 
-    /** Seconds an attempt may run in total: the bridge stops it after 10 minutes too. */
+    /** Seconds an attempt may wait for a code: the bridge stops it after 10 minutes too. */
     public const ATTEMPT_TIMEOUT = 600;
+
+    /** Seconds the bridge may take to answer a code or a sign-out: its own limit is 90 plus its checks. */
+    public const CHECK_TIMEOUT = 150;
 
     /** @var array<string, array<string, mixed>> */
     private array $attempts = [];
@@ -66,6 +69,7 @@ class CliAuthAttempts
             'authorization_url' => null,
             'expires_at' => null,
             'started_at' => $this->now(),
+            'checking_since' => $operation === 'sign_out' ? $this->now() : null,
             'finished_at' => null,
         ];
     }
@@ -84,7 +88,11 @@ class CliAuthAttempts
 
         if (self::isRunningState($attempt['state'])) {
             $age = $this->now() - $attempt['started_at'];
-            if ($attempt['state'] === 'waiting_link' && $age > self::LINK_TIMEOUT) {
+            if ($attempt['state'] === 'checking') {
+                if ($this->now() - $attempt['checking_since'] > self::CHECK_TIMEOUT) {
+                    $attempt = $this->finish($userId, 'failed');
+                }
+            } elseif ($attempt['state'] === 'waiting_link' && $age > self::LINK_TIMEOUT) {
                 $attempt = $this->finish($userId, 'failed');
             } elseif ($age > self::ATTEMPT_TIMEOUT + 15) {
                 $attempt = $this->finish($userId, 'expired');
@@ -120,6 +128,7 @@ class CliAuthAttempts
     {
         if (isset($this->attempts[$userId])) {
             $this->attempts[$userId]['state'] = 'checking';
+            $this->attempts[$userId]['checking_since'] = $this->now();
             $this->attempts[$userId]['authorization_url'] = null;
         }
     }

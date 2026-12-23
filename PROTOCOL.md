@@ -2233,8 +2233,17 @@ and never asks for a password. Only `claude` is supported; any other provider is
 `not_supported`. The hello's `providers[]` entries may carry `signed_in` (`true`, `false`, or
 `null` when unknown); the bridge sends `providers_update` when it changes.
 
-One attempt per machine at a time; the bridge stops one after 10 minutes. Neither side logs the
-link or the code.
+One attempt per machine at a time; the bridge stops one after 10 minutes without a code, and 90
+seconds after a code that got no answer. The serve process holds the rule; a bridge that is sent a
+new start while an attempt still waits (the serve process restarted and forgot it) ends the old one
+`cancelled` and starts the new one. A bridge keeps an answer it could not send through a dropped
+connection until the next welcome. Neither side logs the link or the code.
+
+The bridge runs the unmodified CLI and the person signs in at its vendor in their own browser; the
+one-time code passes through the server on its way to the CLI, and no credential or password does.
+What the vendor allows, and what this project reads into it, is in the bridge's PROTOCOL.md
+("Claude: relaying a sign-in"): the vendor has not approved it, and a host decides for itself
+whether to offer it.
 
 Revision 2 (`cli_auth: {revision: 2}`, capability `cli_auth_token`) adds the sign-in for a year
 and signing out. `cli_auth_start` may carry `method: "token"`: the bridge runs `claude setup-token`
@@ -2249,8 +2258,8 @@ normal sign-in, so the serve process refuses `method: "token"` and the sign-out 
 
 - `cli_auth_start {provider, attempt}`: start an attempt. `attempt` is the server's id, 1 to 128
   characters, echoed on every answer.
-- `cli_auth_code {provider, attempt, code}`: the code the person pasted, one line, passed to the
-  CLI exactly as given (it may contain `#`).
+- `cli_auth_code {provider, attempt, code}`: the code the person pasted, one line without control
+  characters, without the spaces around it and otherwise exactly as given (it may contain `#`).
 - `cli_auth_cancel {provider, attempt}`: stop the attempt.
 - `cli_auth_start` gains `method` (revision 2): `login` (absent means `login`) or `token`.
 - `cli_auth_sign_out {provider, attempt}` (revision 2): sign the CLI out on the machine, its key
@@ -2261,14 +2270,16 @@ normal sign-in, so the serve process refuses `method: "token"` and the sign-out 
 - `cli_auth_required {provider, attempt, authorization_url, expires_at}`: the CLI printed its
   link (`https://`); `expires_at` is ISO 8601 UTC.
 - `cli_auth_result {provider, attempt, ok, reason?}`: exactly one per attempt. `reason` is one of
-  `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`, `failed`.
+  `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`, `environment_key` (a key
+  in the bridge's own environment wins over any sign-in and cannot be removed from here: whoever set
+  it on the machine removes it there), `failed`. A reason this package does not know reads `failed`.
 
 ### The serve process and the PHP API
 
 The serve process keeps the attempt in memory only (`CliAuth\CliAuthAttempts`), one per
 connection, with the state `waiting_link`, `waiting_code`, `checking`, `done` or `failed`. A frame
 for another attempt is ignored; a link that is not `https://` fails the attempt. No link within 60
-seconds fails it (`failed`); a running attempt on a machine that is gone is reported `failed` with
+seconds fails it (`failed`), and so does no answer within 150 seconds of a code or a sign-out; a running attempt on a machine that is gone is reported `failed` with
 reason `offline`.
 
 Internal API (relay token):
@@ -2284,9 +2295,11 @@ Internal API (relay token):
   expires_at?}`, `state: none` when nothing ran. The link is present only in `waiting_code`.
 - `POST /api/cli-auth/code {attempt, code}`: sends `cli_auth_code` and answers `state: checking`;
   409 `expired` when the attempt is not waiting for a code, 400 `wrong_code` for a code that is
-  empty, longer than 4096 bytes or more than one line.
+  empty, longer than 4096 bytes, more than one line or with a control character.
 - `POST /api/cli-auth/cancel {attempt?}`: sends `cli_auth_cancel` for a running attempt and
-  answers `failed` with reason `cancelled`; a finished attempt is left as it is.
+  answers `failed` with reason `cancelled`; a finished attempt and a sign-out are left as they are.
+  When the sign-in had just succeeded on the machine the cancel comes too late there: the next
+  `providers_update` says so (`signed_in`).
 
 `AiBridge::cliAuth()` (`CliAuth\MachineCliAuth`), for a `Connection` the caller already
 resolved through its own scope: `supported($connection)`, `supportsMethod($connection,

@@ -1440,6 +1440,9 @@ if ($auth->supported($connection)) {
 }
 ```
 
+- Whoever may start a sign-in decides whose account the machine uses from then on, and a sign-out
+  ends it for everybody on that machine: check who asks before calling these, as for any
+  connection you pass in.
 - One attempt per machine at a time (`already_running`); the bridge stops one after 10 minutes.
 - The attempt lives in the serve process's memory only. The link is in `state()` only while it
   waits for the code; the code is never stored or logged.
@@ -1461,6 +1464,15 @@ $auth->signOut($connection); // poll state() for done or failed
 
 The hello's `providers[]` then says how the CLI is signed in (`auth_method`: `login`, `token` or
 `null`) and, for a key the bridge saved, until when (`auth_expires_at`).
+
+The sign-in made last is the one the machine uses. `environment_key` as the reason of a failure
+means that a key in the bridge's own environment stands in the way, which only somebody on the
+machine can remove.
+
+The person signs in at Anthropic themselves, in the unmodified CLI's own flow; the one-time code
+passes through your application, a password or key never does. Anthropic has not approved this:
+read what its terms allow for your situation before you offer it (ai-bridge's PROTOCOL.md, "Claude:
+relaying a sign-in").
 
 See [PROTOCOL.md](PROTOCOL.md#signing-in-the-cli) and decisions 0013 and 0014.
 

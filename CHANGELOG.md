@@ -22,7 +22,8 @@ tetrixdev/laravel-ai-bridge. This file starts with 0.16.0-RC1.
   `update_needed` for `token` on a revision 1 bridge), new `POST /api/cli-auth/sign-out`.
   `AiBridge::cliAuth()` gains `supportsMethod()` and `signOut()`; `start()` takes a method.
   `MachineCliAuthAttempted` carries `method`. `providers[].auth_method` and `auth_expires_at` pass
-  through as the bridge sends them. The key stays on the machine (decision 0014).
+  through as the bridge sends them. The key stays on the machine (decision 0014). Reason
+  `environment_key`: a key in the bridge's own environment stands in the way of a sign-in.
 
 ## [0.28.1] — 2026-12-01
 
