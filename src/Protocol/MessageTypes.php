@@ -326,6 +326,26 @@ final class MessageTypes
     /** Bridge → server: exactly one per `secret_*` frame, same `id`. Never carries a value. */
     public const SECRET_RESULT = 'secret_result';
 
+    /*
+     * The CLI's own sign-in, relayed (`hello.cli_auth`). The bridge runs it on the machine; the
+     * server passes the person's code in and the CLI's link out. See CliAuth\MachineCliAuth.
+     */
+
+    /** Server → bridge: start the CLI's sign-in for one provider (`provider`, `attempt`). */
+    public const CLI_AUTH_START = 'cli_auth_start';
+
+    /** Bridge → server: the link the CLI printed (`authorization_url`, `expires_at`). */
+    public const CLI_AUTH_REQUIRED = 'cli_auth_required';
+
+    /** Server → bridge: the code the person copied, written to the CLI unchanged. */
+    public const CLI_AUTH_CODE = 'cli_auth_code';
+
+    /** Bridge → server: exactly one per attempt (`ok`, `reason`). */
+    public const CLI_AUTH_RESULT = 'cli_auth_result';
+
+    /** Server → bridge: stop the attempt. */
+    public const CLI_AUTH_CANCEL = 'cli_auth_cancel';
+
     /** Stream event: the entire AI response is complete. */
     public const DONE = 'done';
 
@@ -406,6 +426,11 @@ final class MessageTypes
             self::SECRET_REMOVE,
             self::SECRET_SET_END,
             self::SECRET_RESULT,
+            self::CLI_AUTH_START,
+            self::CLI_AUTH_REQUIRED,
+            self::CLI_AUTH_CODE,
+            self::CLI_AUTH_RESULT,
+            self::CLI_AUTH_CANCEL,
             self::DONE,
             self::ERROR,
             self::CANCEL,
@@ -453,6 +478,8 @@ final class MessageTypes
             self::UPSTREAM_AUTH_REQUIRED,
             self::UPSTREAM_AUTH_RESULT,
             self::SECRET_RESULT,
+            self::CLI_AUTH_REQUIRED,
+            self::CLI_AUTH_RESULT,
             self::STREAM,
             self::TOOL_CALL,
             self::ERROR,
@@ -503,6 +530,9 @@ final class MessageTypes
             self::SECRET_DESCRIBE,
             self::SECRET_REMOVE,
             self::SECRET_SET_END,
+            self::CLI_AUTH_START,
+            self::CLI_AUTH_CODE,
+            self::CLI_AUTH_CANCEL,
             self::CANCEL,
         ];
     }

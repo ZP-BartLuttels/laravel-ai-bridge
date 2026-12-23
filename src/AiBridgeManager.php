@@ -181,6 +181,15 @@ class AiBridgeManager
     }
 
     /**
+     * The CLI's own sign-in on a person's machine, relayed through its bridge: start, state,
+     * code and cancel. Only for a bridge that announced `cli_auth`. See CliAuth\MachineCliAuth.
+     */
+    public function cliAuth(): \Tetrix\AiBridge\CliAuth\MachineCliAuth
+    {
+        return app(\Tetrix\AiBridge\CliAuth\MachineCliAuth::class);
+    }
+
+    /**
      * Relay a view's request to an upstream MCP server through a connection's bridge and
      * return the upstream's result. Only `resources/read` (a `ui://` uri) and `tools/call`.
      *

@@ -611,6 +611,10 @@ class BridgeWebSocketServer
             $method === 'POST' && $path === '/api/upstream/auth-code' => $this->apiUpstreamAuthCode($tcpConnection, $request, $decoded),
             $method === 'POST' && $path === '/api/upstream/auth-forget' => $this->apiUpstreamAuthForget($tcpConnection, $request, $decoded),
             $method === 'POST' && $path === '/api/secrets' => $this->apiSecrets($tcpConnection, $request, $decoded),
+            $method === 'POST' && $path === '/api/cli-auth/start' => $this->apiCliAuthStart($tcpConnection, $request, $decoded),
+            $method === 'POST' && $path === '/api/cli-auth/code' => $this->apiCliAuthCode($tcpConnection, $request, $decoded),
+            $method === 'POST' && $path === '/api/cli-auth/cancel' => $this->apiCliAuthCancel($tcpConnection, $request, $decoded),
+            $method === 'GET' && $path === '/api/cli-auth/state' => $this->apiCliAuthState($tcpConnection, $request, $decoded),
             default => $this->httpResponse($tcpConnection, 404, [
                 'error' => 'not_found',
                 'message' => "Unknown endpoint: {$method} {$path}",
@@ -1397,6 +1401,125 @@ class BridgeWebSocketServer
             'result_unknown' => true,
             '_status' => 404,
         ] : null, $refusalFor);
+    }
+
+    private function cliAuthAttempts(): \Tetrix\AiBridge\CliAuth\CliAuthAttempts
+    {
+        return app(\Tetrix\AiBridge\CliAuth\CliAuthAttempts::class);
+    }
+
+    /**
+     * POST /api/cli-auth/start: start the CLI's own sign-in on the machine (PROTOCOL.md,
+     * "Signing in the CLI"). Body `{provider}`. Answers at once with the new attempt
+     * (`{ok, attempt, state: waiting_link}`); the link arrives later, read it with
+     * GET /api/cli-auth/state. 409 `already_running` while an attempt runs, 409
+     * `cli_auth_unsupported` for a bridge without `hello.cli_auth`, 404 `not_connected`.
+     */
+    private function apiCliAuthStart(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
+    {
+        $body = json_decode((string) $request->getBody(), true);
+        $provider = is_array($body) ? ($body['provider'] ?? null) : null;
+        if (! is_string($provider) || ! in_array($provider, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::PROVIDERS, true)) {
+            $this->httpResponse($tcpConnection, 400, ['ok' => false, 'code' => 'not_supported', 'error' => 'Only these CLIs can be signed in: '.implode(', ', \Tetrix\AiBridge\CliAuth\CliAuthAttempts::PROVIDERS).'.']);
+
+            return;
+        }
+
+        $userId = $this->bridgeFor($tcpConnection, $decoded, 'cli_auth');
+        if ($userId === null) {
+            return;
+        }
+
+        $attempt = $this->cliAuthAttempts()->begin($userId, $provider);
+        if ($attempt === null) {
+            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'already_running', 'error' => 'A sign-in is already running on this machine.']);
+
+            return;
+        }
+
+        if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_START, 'provider' => $provider, 'attempt' => $attempt['attempt']])) {
+            $this->cliAuthAttempts()->finish($userId, 'offline');
+            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
+
+            return;
+        }
+
+        $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($attempt));
+    }
+
+    /**
+     * POST /api/cli-auth/code: hand the person's code to the running attempt. Body
+     * `{attempt, code}`; the code goes to the bridge unchanged and is never logged or kept.
+     * 409 `expired` when the attempt is not waiting for a code.
+     */
+    private function apiCliAuthCode(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
+    {
+        $body = json_decode((string) $request->getBody(), true);
+        $body = is_array($body) ? $body : [];
+        $code = $body['code'] ?? null;
+        if (! is_string($code) || trim($code) === '' || strlen($code) > 4096 || preg_match('/[\r\n]/', $code) === 1) {
+            $this->httpResponse($tcpConnection, 400, ['ok' => false, 'code' => 'wrong_code', 'error' => 'The code must be one line of text.']);
+
+            return;
+        }
+
+        $userId = $this->bridgeFor($tcpConnection, $decoded, 'cli_auth');
+        if ($userId === null) {
+            return;
+        }
+
+        $attempt = $this->cliAuthAttempts()->current($userId);
+        if ($attempt === null || $attempt['attempt'] !== ($body['attempt'] ?? null) || $attempt['state'] !== 'waiting_code') {
+            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'expired', 'error' => 'This sign-in is not waiting for a code.']);
+
+            return;
+        }
+
+        if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CODE, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt'], 'code' => trim($code)])) {
+            $this->cliAuthAttempts()->finish($userId, 'offline');
+            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
+
+            return;
+        }
+
+        $this->cliAuthAttempts()->codeSent($userId);
+        $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($this->cliAuthAttempts()->current($userId)));
+    }
+
+    /**
+     * POST /api/cli-auth/cancel: stop the running attempt, if any. Body `{attempt?}`. Answers
+     * the attempt's state; one that already finished is left as it is.
+     */
+    private function apiCliAuthCancel(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
+    {
+        $userId = (string) ($decoded->sub ?? '');
+        $body = json_decode((string) $request->getBody(), true);
+        $wanted = is_array($body) && is_string($body['attempt'] ?? null) ? $body['attempt'] : null;
+        $attempt = $userId === '' ? null : $this->cliAuthAttempts()->current($userId);
+
+        if ($attempt !== null && \Tetrix\AiBridge\CliAuth\CliAuthAttempts::isRunningState($attempt['state']) && ($wanted === null || $wanted === $attempt['attempt'])) {
+            $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CANCEL, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt']]);
+            $attempt = $this->cliAuthAttempts()->finish($userId, 'cancelled');
+        }
+
+        $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($attempt));
+    }
+
+    /**
+     * GET /api/cli-auth/state: the attempt as it stands (`{ok, state, attempt?, reason?,
+     * authorization_url?, expires_at?}`; `state: none` when there is none). A running attempt
+     * on a machine that is gone answers `failed` with reason `offline`.
+     */
+    private function apiCliAuthState(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
+    {
+        $userId = (string) ($decoded->sub ?? '');
+        $attempt = $userId === '' ? null : $this->cliAuthAttempts()->current($userId);
+
+        if ($attempt !== null && \Tetrix\AiBridge\CliAuth\CliAuthAttempts::isRunningState($attempt['state']) && ! $this->connectionManager->canReach($userId)) {
+            $attempt = $this->cliAuthAttempts()->finish($userId, 'offline');
+        }
+
+        $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($attempt));
     }
 
     /**

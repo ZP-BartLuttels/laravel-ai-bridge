@@ -32,6 +32,7 @@ use Tetrix\AiBridge\WebSocket\BridgeConnectionManager;
  * @method static BridgeConnectionManager connections()
  * @method static \Tetrix\AiBridge\Upstreams\UpstreamClient upstreams()
  * @method static \Tetrix\AiBridge\Secrets\MachineSecrets secrets()
+ * @method static \Tetrix\AiBridge\CliAuth\MachineCliAuth cliAuth()
  * @method static array mcpRequest(\Tetrix\AiBridge\Models\Connection $connection, string $server, string $method, array $params = [], ?int $timeout = null, ?string $toolCallId = null)
  * @method static bool hasBridge(int|string $userId)
  * @method static TurnInputResult sendTurnInput(string $requestId, string $messageId, string|array $content, int|string|null $userId = null)

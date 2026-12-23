@@ -1422,6 +1422,35 @@ if ($secrets->supportsEnds($connection)) {
 
 See [PROTOCOL.md](PROTOCOL.md#secrets-on-the-machine) and decisions 0011 and 0012.
 
+### Signing the CLI in on the machine
+
+`AiBridge::cliAuth()` relays the CLI's own sign-in on a person's machine, for a bridge that
+announced `cli_auth` (ai-bridge with `hello.cli_auth`). The bridge runs `claude auth login`
+there; your page shows the link, the person opens it in their own browser and signs in at
+Anthropic, and pastes the code they are shown back into your page.
+
+```php
+$auth = AiBridge::cliAuth();
+
+if ($auth->supported($connection)) {
+    $attempt = $auth->start($connection)['attempt'] ?? null;   // state: waiting_link
+    $state = $auth->state($connection);                        // poll: waiting_code + authorization_url
+    $auth->code($connection, $attempt, $request->input('code')); // state: checking, then done or failed
+    $auth->cancel($connection, $attempt);
+}
+```
+
+- One attempt per machine at a time (`already_running`); the bridge stops one after 10 minutes.
+- The attempt lives in the serve process's memory only. The link is in `state()` only while it
+  waits for the code; the code is never stored or logged.
+- Every `start()`, `code()` and `cancel()` fires `Tetrix\AiBridge\Events\MachineCliAuthAttempted`
+  (user, connection, operation, provider, attempt, outcome, duration) and writes one info log
+  line `AI Bridge: CLI sign-in <op>`.
+- The code passes through Laravel's HTTP client: keep request loggers away from
+  `/api/cli-auth/code`, and keep the field out of your own request logging.
+
+See [PROTOCOL.md](PROTOCOL.md#signing-in-the-cli) and decision 0013.
+
 ### Listening for Tool Calls
 
 ```php

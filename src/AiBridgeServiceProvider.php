@@ -98,6 +98,8 @@ class AiBridgeServiceProvider extends ServiceProvider
         $this->app->singleton(\Tetrix\AiBridge\Upstreams\PendingSignIns::class);
         $this->app->singleton(\Tetrix\AiBridge\Upstreams\UpstreamClient::class);
         $this->app->singleton(\Tetrix\AiBridge\Secrets\MachineSecrets::class);
+        $this->app->singleton(\Tetrix\AiBridge\CliAuth\MachineCliAuth::class);
+        $this->app->singleton(\Tetrix\AiBridge\CliAuth\CliAuthAttempts::class);
 
         // StreamStore — driver-based per-turn event buffer. Bound by the
         // manager so apps may register additional drivers via

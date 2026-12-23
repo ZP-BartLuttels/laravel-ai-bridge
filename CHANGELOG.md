@@ -3,6 +3,20 @@
 Release notes for earlier versions are on the GitHub releases page of
 tetrixdev/laravel-ai-bridge. This file starts with 0.16.0-RC1.
 
+## Unreleased, to be released as 0.29.0
+
+### Added
+
+- **Signing in the CLI (`hello.cli_auth` revision 1).** New frames `cli_auth_start`,
+  `cli_auth_code`, `cli_auth_cancel` (server to bridge) and `cli_auth_required`,
+  `cli_auth_result` (bridge to server); a hello with `cli_auth.revision` 1 or newer adds the
+  capability `cli_auth`. The serve process keeps one attempt per connection in memory
+  (`CliAuth\CliAuthAttempts`) and serves `POST /api/cli-auth/start`, `POST /api/cli-auth/code`,
+  `POST /api/cli-auth/cancel` and `GET /api/cli-auth/state`. New `AiBridge::cliAuth()`
+  (`CliAuth\MachineCliAuth`: `supported`, `start`, `state`, `code`, `cancel`) and event
+  `MachineCliAuthAttempted`, with one info log line per step. Neither the link nor the code is
+  logged or stored (decision 0013).
+
 ## [0.28.1] — 2026-12-01
 
 ### Added

@@ -110,6 +110,22 @@ class MessageHandler
 
     private ?\Tetrix\AiBridge\Secrets\SecretFrames $secretFrames = null;
 
+    /** A `cli_auth_required` or `cli_auth_result`, kept for the attempt it belongs to. */
+    private function cliAuthFrame(string $connectionId, string $type, array $message): ?array
+    {
+        $userId = $this->connectionManager->getUserIdByConnectionId($connectionId);
+        if ($userId === null) {
+            Log::warning('AI Bridge: '.$type.' from unauthenticated connection', ['connection_id' => $connectionId]);
+
+            return null;
+        }
+
+        $attempts = app(\Tetrix\AiBridge\CliAuth\CliAuthAttempts::class);
+        $type === MessageTypes::CLI_AUTH_REQUIRED ? $attempts->required($userId, $message) : $attempts->result($userId, $message);
+
+        return null;
+    }
+
     private function secretFrames(): \Tetrix\AiBridge\Secrets\SecretFrames
     {
         return $this->secretFrames ??= new \Tetrix\AiBridge\Secrets\SecretFrames($this->connectionManager);
@@ -235,6 +251,7 @@ class MessageHandler
             MessageTypes::UPSTREAM_AUTH_REQUIRED => $this->upstreamFrames()->authRequired($connectionId, $message),
             MessageTypes::UPSTREAM_AUTH_RESULT => $this->upstreamFrames()->authResult($connectionId, $message),
             MessageTypes::SECRET_RESULT => $this->secretFrames()->result($connectionId, $message),
+            MessageTypes::CLI_AUTH_REQUIRED, MessageTypes::CLI_AUTH_RESULT => $this->cliAuthFrame($connectionId, $type, $message),
             MessageTypes::STREAM => $this->handleStreamEnvelope($connectionId, $message),
             MessageTypes::TOOL_CALL => $this->handleToolCall($connectionId, $message),
             MessageTypes::ERROR => $this->handleError($connectionId, $message),
@@ -666,7 +683,7 @@ class MessageHandler
      * event loop and a TypeError there drops every connected bridge.
      *
      * @param  array<string, mixed>  $message
-     * @return array{bridge_version: string|null, protocol_version: string|null, attachment_limits: array<string, int>|null, capabilities: list<string>, self_update: bool, mcp_apps: array{spec: string, revision: int|null}|null, mcp_upstream_auth: array{revision: int|null}|null, machine_secrets: array{revision: int|null}|null, bridge_prompt_max_bytes: int|null, effort_levels: list<string>}
+     * @return array{bridge_version: string|null, protocol_version: string|null, attachment_limits: array<string, int>|null, capabilities: list<string>, self_update: bool, mcp_apps: array{spec: string, revision: int|null}|null, mcp_upstream_auth: array{revision: int|null}|null, machine_secrets: array{revision: int|null}|null, cli_auth: array{revision: int|null}|null, bridge_prompt_max_bytes: int|null, effort_levels: list<string>}
      */
     public static function bridgeInfoFromHello(array $message): array
     {
@@ -703,6 +720,11 @@ class MessageHandler
         if (($nested['continued_seq'] ?? null) === true || ($message['continued_seq'] ?? null) === true) {
             $capabilities[] = 'continued_seq';
         }
+        // The CLI's own sign-in (`cli_auth_*`), announced with a revision.
+        $cliAuth = self::revisionFieldOf($message['cli_auth'] ?? null);
+        if (($cliAuth['revision'] ?? 0) >= 1) {
+            $capabilities[] = 'cli_auth';
+        }
 
         return [
             'bridge_version' => is_string($version) && $version !== '' ? mb_substr($version, 0, 64) : null,
@@ -714,6 +736,7 @@ class MessageHandler
             'mcp_apps' => self::mcpAppsOf($message['mcp_apps'] ?? null),
             'mcp_upstream_auth' => self::revisionFieldOf($message['mcp_upstream_auth'] ?? null),
             'machine_secrets' => self::revisionFieldOf($message['machine_secrets'] ?? null),
+            'cli_auth' => $cliAuth,
             'bridge_prompt_max_bytes' => is_int($message['bridge_prompt_max_bytes'] ?? null) && $message['bridge_prompt_max_bytes'] > 0
                 ? $message['bridge_prompt_max_bytes'] : null,
         ];

@@ -69,6 +69,7 @@ it('records bridge_version, attachment_limits and capabilities from a pre-authen
             'mcp_apps' => null,
             'mcp_upstream_auth' => null,
             'machine_secrets' => null,
+            'cli_auth' => null,
             'bridge_prompt_max_bytes' => null,
         ])
         ->and($rig->manager->bridgeSupports('user-1', 'file_uploads'))->toBeTrue();
@@ -106,6 +107,7 @@ it('reads an old bridge hello as no capabilities, and drops fields of the wrong 
         'mcp_apps' => null,
         'mcp_upstream_auth' => null,
         'machine_secrets' => null,
+        'cli_auth' => null,
         'bridge_prompt_max_bytes' => null,
     ]);
 });

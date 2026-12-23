@@ -19,6 +19,7 @@ Specification for the WebSocket protocol between `@tetrixdev/ai-bridge` (npm, cl
 - [Tool Calls](#tool-calls)
 - [Upstream MCP Apps and OAuth sign-in](#upstream-mcp-apps-and-oauth-sign-in)
 - [Secrets on the machine](#secrets-on-the-machine)
+- [Signing in the CLI](#signing-in-the-cli)
 - [Heartbeat](#heartbeat)
 - [Error Handling](#error-handling)
 - [Provider Reference](#provider-reference)
@@ -2219,6 +2220,63 @@ that records outgoing client requests sees the body: with Telescope, call
 `Telescope::hideRequestParameters(['value'])` (its client request watcher hides those keys), and
 keep other outgoing-request loggers away from `/api/secrets`. (`/api/secrets` itself is served by
 the serve process, which Laravel's HTTP kernel and Telescope's request watcher never see.)
+
+---
+
+## Signing in the CLI
+
+A bridge whose hello carries `cli_auth: {revision: 1}` can run the CLI's own sign-in command on
+the machine (`claude auth login` for `claude`) and relay it: it reports the link the CLI prints,
+the person opens it in their own browser and signs in at the CLI's vendor, and the code they are
+shown there goes back to the CLI unchanged. The server never signs anyone in, never opens the link
+and never asks for a password. Only `claude` is supported; any other provider is answered
+`not_supported`. The hello's `providers[]` entries may carry `signed_in` (`true`, `false`, or
+`null` when unknown); the bridge sends `providers_update` when it changes.
+
+One attempt per machine at a time; the bridge stops one after 10 minutes. Neither side logs the
+link or the code.
+
+### Server → Bridge
+
+- `cli_auth_start {provider, attempt}`: start an attempt. `attempt` is the server's id, 1 to 128
+  characters, echoed on every answer.
+- `cli_auth_code {provider, attempt, code}`: the code the person pasted, one line, passed to the
+  CLI exactly as given (it may contain `#`).
+- `cli_auth_cancel {provider, attempt}`: stop the attempt.
+
+### Bridge → Server
+
+- `cli_auth_required {provider, attempt, authorization_url, expires_at}`: the CLI printed its
+  link (`https://`); `expires_at` is ISO 8601 UTC.
+- `cli_auth_result {provider, attempt, ok, reason?}`: exactly one per attempt. `reason` is one of
+  `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`, `failed`.
+
+### The serve process and the PHP API
+
+The serve process keeps the attempt in memory only (`CliAuth\CliAuthAttempts`), one per
+connection, with the state `waiting_link`, `waiting_code`, `checking`, `done` or `failed`. A frame
+for another attempt is ignored; a link that is not `https://` fails the attempt. No link within 60
+seconds fails it (`failed`); a running attempt on a machine that is gone is reported `failed` with
+reason `offline`.
+
+Internal API (relay token):
+
+- `POST /api/cli-auth/start {provider}`: answers at once `{ok, attempt, state: waiting_link}`;
+  409 `already_running`, 409 `cli_auth_unsupported`, 404 `not_connected`, 400 `not_supported`.
+- `GET /api/cli-auth/state`: `{ok, state, attempt?, provider?, reason?, authorization_url?,
+  expires_at?}`, `state: none` when nothing ran. The link is present only in `waiting_code`.
+- `POST /api/cli-auth/code {attempt, code}`: sends `cli_auth_code` and answers `state: checking`;
+  409 `expired` when the attempt is not waiting for a code, 400 `wrong_code` for a code that is
+  empty, longer than 4096 bytes or more than one line.
+- `POST /api/cli-auth/cancel {attempt?}`: sends `cli_auth_cancel` for a running attempt and
+  answers `failed` with reason `cancelled`; a finished attempt is left as it is.
+
+`AiBridge::cliAuth()` (`CliAuth\MachineCliAuth`), for a `Connection` the caller already
+resolved through its own scope: `supported($connection)`, `start($connection, $provider =
+'claude')`, `state($connection)`, `code($connection, $attempt, $code)` and `cancel($connection,
+$attempt = null)`. Each answers `{ok, ...}` and never throws; every start, code and cancel fires
+`MachineCliAuthAttempted` and writes one info log line `AI Bridge: CLI sign-in <op>`, never with
+the link or the code. See decision 0013.
 
 ---
 
