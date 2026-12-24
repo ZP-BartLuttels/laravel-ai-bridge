@@ -18,7 +18,13 @@ show how a machine is signed in.
 - `method: "token"` and the sign-out are refused with 409 `update_needed` for a revision 1 bridge:
   such a bridge ignores `method` and would run the normal sign-in instead of what was asked.
 - The sign-out is an attempt of its own (`operation: sign_out`, starts in `checking`), so the same
-  state endpoint and the same "one at a time" rule apply.
+  state endpoint and the same "one at a time" rule apply. It has no `method`.
+- A sign-out ends a sign-in that still waits for its link or code, as the bridge itself does: a
+  forgotten browser tab must not keep a machine signed in for ten minutes. While a code is being
+  checked it is refused `already_running`, because the outcome is not known yet.
+- The machine says which ways it can run (`cli_auth.methods`), because the revision only says what
+  its bridge knows: the sign-in for a year needs a pseudo-terminal. The capability
+  `cli_auth_token` follows from both, `cli_auth_sign_out` from the revision alone.
 - `providers[].auth_method` and `auth_expires_at` are kept as the bridge sends them; the package
   does not interpret them.
 - The key itself never reaches the server: it stays in the bridge's token file. Nothing in this
@@ -26,7 +32,8 @@ show how a machine is signed in.
 
 ## Consequences
 - An application asks `supportsMethod($connection, 'token')` before offering the sign-in for a
-  year, and tells the person to update the bridge otherwise.
+  year. False can mean a machine that is not connected, one that cannot run it or an older
+  bridge; only a connected bridge without `cli_auth_sign_out` needs updating.
 - `MachineCliAuthAttempted` carries `method` for a start, so a host's audit line says which way.
 
 ## Options considered

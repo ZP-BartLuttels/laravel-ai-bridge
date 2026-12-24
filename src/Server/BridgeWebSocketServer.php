@@ -117,7 +117,10 @@ class BridgeWebSocketServer
         // fail the detached turns (and the work held for the machine) whose bridge did not
         // come back within the grace period, and send what was held for one that did.
         // Both live only in this process, so this is where they are kept to time.
-        $this->loop->addPeriodicTimer(1.0, fn () => $this->tickReliableDelivery());
+        $this->loop->addPeriodicTimer(1.0, function (): void {
+            $this->tickReliableDelivery();
+            $this->tickCliAuth();
+        });
 
         if ($onStart !== null) {
             // Schedule the callback to run after the loop starts
@@ -139,6 +142,19 @@ class BridgeWebSocketServer
             $this->connectionManager->flushAllHeldFrames();
         } catch (\Throwable $e) {
             BridgeLog::error('reliable delivery tick failed', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Ends the CLI sign-ins whose time is up or whose machine is gone, so an attempt nobody polls
+     * still ends (and MachineCliAuthFinished fires). Never throws: it runs in the event loop.
+     */
+    public function tickCliAuth(): void
+    {
+        try {
+            $this->cliAuthAttempts()->sweep(fn (string $userId): bool => $this->connectionManager->canReach($userId));
+        } catch (\Throwable $e) {
+            BridgeLog::error('CLI sign-in tick failed', ['error' => $e->getMessage()]);
         }
     }
 
@@ -1411,10 +1427,12 @@ class BridgeWebSocketServer
 
     /**
      * POST /api/cli-auth/start: start the CLI's own sign-in on the machine (PROTOCOL.md,
-     * "Signing in the CLI"). Body `{provider}`. Answers at once with the new attempt
+     * "Signing in the CLI"). Body `{provider, method?}`. Answers at once with the new attempt
      * (`{ok, attempt, state: waiting_link}`); the link arrives later, read it with
      * GET /api/cli-auth/state. 409 `already_running` while an attempt runs, 409
-     * `cli_auth_unsupported` for a bridge without `hello.cli_auth`, 404 `not_connected`.
+     * `cli_auth_unsupported` for a bridge without `hello.cli_auth`, 404 `not_connected`; for
+     * `method: token` 409 `update_needed` (a revision 1 bridge) or `not_supported` (a machine
+     * that cannot run it).
      */
     private function apiCliAuthStart(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
     {
@@ -1439,13 +1457,15 @@ class BridgeWebSocketServer
         }
 
         // A revision 1 bridge ignores `method` and would run the normal sign-in instead.
-        if ($signInMethod === 'token' && ! $this->cliAuthRevisionAtLeast($userId, 2)) {
-            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'update_needed', 'error' => 'This bridge cannot sign in for a year; it needs updating.']);
+        if ($signInMethod === 'token' && ! $this->connectionManager->reachableBridgeSupports($userId, 'cli_auth_token')) {
+            $this->httpResponse($tcpConnection, 409, $this->connectionManager->reachableBridgeSupports($userId, 'cli_auth_sign_out')
+                ? ['ok' => false, 'code' => 'not_supported', 'error' => 'This machine cannot run the sign-in for a year.']
+                : ['ok' => false, 'code' => 'update_needed', 'error' => 'This bridge cannot sign in for a year; it needs updating.']);
 
             return;
         }
 
-        $attempt = $this->cliAuthAttempts()->begin($userId, $provider, $signInMethod);
+        $attempt = $this->cliAuthAttempts()->begin($userId, $provider, $signInMethod, connectionId: $this->connectionManager->getConnectionRowId($userId));
         if ($attempt === null) {
             $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'already_running', 'error' => 'A sign-in is already running on this machine.']);
 
@@ -1510,7 +1530,8 @@ class BridgeWebSocketServer
 
     /**
      * POST /api/cli-auth/cancel: stop the running sign-in, if any. Body `{attempt?}`. Answers
-     * the attempt's state; one that already finished, and a sign-out, is left as it is.
+     * the attempt's state; one that already finished, and a sign-out, is left as it is. 502
+     * `send_failed` when the bridge could not be told: the attempt then goes on as it was.
      */
     private function apiCliAuthCancel(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
     {
@@ -1520,7 +1541,13 @@ class BridgeWebSocketServer
         $attempt = $userId === '' ? null : $this->cliAuthAttempts()->current($userId);
 
         if ($attempt !== null && \Tetrix\AiBridge\CliAuth\CliAuthAttempts::isRunningState($attempt['state']) && $attempt['operation'] === 'sign_in' && ($wanted === null || $wanted === $attempt['attempt'])) {
-            $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CANCEL, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt']]);
+            $sent = $this->connectionManager->reachableBridgeSupports($userId, 'cli_auth')
+                && $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_CANCEL, 'provider' => $attempt['provider'], 'attempt' => $attempt['attempt']]);
+            if (! $sent) {
+                $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'The machine could not be told to stop; the sign-in still runs there.']);
+
+                return;
+            }
             $attempt = $this->cliAuthAttempts()->finish($userId, 'cancelled');
         }
 
@@ -1531,7 +1558,8 @@ class BridgeWebSocketServer
      * POST /api/cli-auth/sign-out: sign the CLI out on the machine (cli_auth revision 2). Body
      * `{provider}`. Answers at once with `{ok, attempt, state: checking, operation: sign_out}`;
      * poll GET /api/cli-auth/state for `done` or `failed`. 409 `update_needed` for a revision 1
-     * bridge, 409 `already_running` while a sign-in runs.
+     * bridge. A sign-in that still waits for its link or code ends `cancelled`, here and on the
+     * machine; 409 `already_running` while a code is checked or a sign-out runs.
      */
     private function apiCliAuthSignOut(ConnectionInterface $tcpConnection, RequestInterface $request, object $decoded): void
     {
@@ -1548,15 +1576,22 @@ class BridgeWebSocketServer
             return;
         }
 
-        if (! $this->cliAuthRevisionAtLeast($userId, 2)) {
+        if (! $this->connectionManager->reachableBridgeSupports($userId, 'cli_auth_sign_out')) {
             $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'update_needed', 'error' => 'This bridge cannot sign out from here; it needs updating.']);
 
             return;
         }
 
-        $attempt = $this->cliAuthAttempts()->begin($userId, $provider, 'login', 'sign_out');
+        // On a short drop the sign-out cannot go out, so it must not end the waiting sign-in either.
+        if ($this->cliAuthAttempts()->hasWaitingSignIn($userId) && ! $this->connectionManager->hasConnection($userId)) {
+            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
+
+            return;
+        }
+
+        $attempt = $this->cliAuthAttempts()->begin($userId, $provider, operation: 'sign_out', connectionId: $this->connectionManager->getConnectionRowId($userId));
         if ($attempt === null) {
-            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'already_running', 'error' => 'A sign-in is already running on this machine.']);
+            $this->httpResponse($tcpConnection, 409, ['ok' => false, 'code' => 'already_running', 'error' => 'This machine is still checking a code or signing out.']);
 
             return;
         }
@@ -1569,13 +1604,6 @@ class BridgeWebSocketServer
         }
 
         $this->httpResponse($tcpConnection, 200, \Tetrix\AiBridge\CliAuth\CliAuthAttempts::view($attempt));
-    }
-
-    private function cliAuthRevisionAtLeast(string $userId, int $revision): bool
-    {
-        $cliAuth = $this->connectionManager->reachableBridgeInfo($userId)['cli_auth'] ?? null;
-
-        return is_array($cliAuth) && is_int($cliAuth['revision'] ?? null) && $cliAuth['revision'] >= $revision;
     }
 
     /**
@@ -1632,7 +1660,8 @@ class BridgeWebSocketServer
             return null;
         }
 
-        if (! is_array($this->connectionManager->reachableBridgeInfo($userId)[$needs] ?? null)) {
+        if (! is_array($this->connectionManager->reachableBridgeInfo($userId)[$needs] ?? null)
+            || ($needs === 'cli_auth' && ! $this->connectionManager->reachableBridgeSupports($userId, 'cli_auth'))) {
             $this->httpResponse($tcpConnection, 409, [
                 'ok' => false,
                 'code' => $needs.'_unsupported',

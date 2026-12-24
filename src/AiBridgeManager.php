@@ -182,7 +182,8 @@ class AiBridgeManager
 
     /**
      * The CLI's own sign-in on a person's machine, relayed through its bridge: start, state,
-     * code and cancel. Only for a bridge that announced `cli_auth`. See CliAuth\MachineCliAuth.
+     * code, cancel and sign out. Only for a bridge that announced `cli_auth`. See
+     * CliAuth\MachineCliAuth.
      */
     public function cliAuth(): \Tetrix\AiBridge\CliAuth\MachineCliAuth
     {

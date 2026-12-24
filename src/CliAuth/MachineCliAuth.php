@@ -29,10 +29,12 @@ use Tetrix\AiBridge\Upstreams\UpstreamClient;
  * Every method answers an array `{ok: bool, ...}` and never throws. state() carries `state`
  * (`none`, `waiting_link`, `waiting_code`, `checking`, `done`, `failed`), `attempt`, `reason`
  * (for `failed`: `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`,
- * `environment_key`, `failed`, `offline`), `authorization_url` (only in `waiting_code`) and `expires_at`.
+ * `environment_key`, `save_failed`, `failed`, `offline`), `authorization_url` (only in
+ * `waiting_code`), `operation`, `method` (null for a sign-out) and `expires_at`.
  *
  * Every start, code, cancel and sign-out fires MachineCliAuthAttempted and writes one info log line
- * (operation, connection, provider, attempt, outcome), so a host can keep an audit trail.
+ * (operation, connection, provider, attempt, outcome), so a host can keep an audit trail of who
+ * asked for what. How the attempt ended is MachineCliAuthFinished, fired in the serve process.
  *
  * Works from any process except the serve process itself, like AiBridge::secrets(). Takes a
  * Connection the caller already fetched through its own scope; authorising that is the
@@ -54,8 +56,9 @@ class MachineCliAuth
     }
 
     /**
-     * Whether this connection's bridge can run `$method`: `login` with `cli_auth`, `token` (the
-     * sign-in for a year) and sign-out with cli_auth revision 2.
+     * Whether this connection's bridge is connected and can run `$method`: `login` with
+     * `cli_auth`, `token` (the sign-in for a year) with `cli_auth_token`, which a machine that
+     * cannot run it (no pseudo-terminal) does not have, however new its bridge.
      */
     public function supportsMethod(Connection $connection, string $method): bool
     {
@@ -63,6 +66,14 @@ class MachineCliAuth
         $needs = $method === 'login' ? 'cli_auth' : 'cli_auth_token';
 
         return $status['connected'] === true && in_array($needs, $status['capabilities'], true);
+    }
+
+    /** Whether this connection's bridge is connected and can sign the CLI out (cli_auth revision 2). */
+    public function supportsSignOut(Connection $connection): bool
+    {
+        $status = $this->status->for($connection);
+
+        return $status['connected'] === true && in_array('cli_auth_sign_out', $status['capabilities'], true);
     }
 
     /**
@@ -82,7 +93,8 @@ class MachineCliAuth
 
     /**
      * Sign the CLI out on the machine: its key for a year and its own sign-in. Answers at once
-     * with `{ok, attempt, state: checking}`; poll state() for `done` or `failed`.
+     * with `{ok, attempt, state: checking}`; poll state() for `done` or `failed`. Ends a sign-in
+     * that still waits for its link or code; `already_running` while a code is checked.
      *
      * @return array<string, mixed>
      */
@@ -124,7 +136,8 @@ class MachineCliAuth
     }
 
     /**
-     * Stop the running sign-in, if any. A sign-out is not stopped.
+     * Stop the running sign-in, if any. A sign-out is not stopped. `send_failed` when the machine
+     * could not be told: the sign-in then still runs, and can be cancelled again.
      *
      * @return array<string, mixed>
      */

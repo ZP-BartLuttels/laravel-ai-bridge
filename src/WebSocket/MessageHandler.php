@@ -725,9 +725,14 @@ class MessageHandler
         if (($cliAuth['revision'] ?? 0) >= 1) {
             $capabilities[] = 'cli_auth';
         }
-        // Revision 2: the sign-in for a year (`method: token`) and `cli_auth_sign_out`.
+        // Revision 2: `cli_auth_sign_out`, and the sign-in for a year (`method: token`) unless
+        // `methods` says this machine cannot run it.
         if (($cliAuth['revision'] ?? 0) >= 2) {
-            $capabilities[] = 'cli_auth_token';
+            $capabilities[] = 'cli_auth_sign_out';
+            $methods = $message['cli_auth']['methods'] ?? null;
+            if ($methods === null || (is_array($methods) && in_array('token', $methods, true))) {
+                $capabilities[] = 'cli_auth_token';
+            }
         }
 
         return [

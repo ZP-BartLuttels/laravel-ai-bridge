@@ -1446,9 +1446,19 @@ if ($auth->supported($connection)) {
 - One attempt per machine at a time (`already_running`); the bridge stops one after 10 minutes.
 - The attempt lives in the serve process's memory only. The link is in `state()` only while it
   waits for the code; the code is never stored or logged.
-- Every `start()`, `code()` and `cancel()` fires `Tetrix\AiBridge\Events\MachineCliAuthAttempted`
-  (user, connection, operation, provider, attempt, outcome, duration) and writes one info log
-  line `AI Bridge: CLI sign-in <op>`.
+- `cancel()` answers `send_failed` when the machine could not be told, for example during a short
+  drop: the sign-in still runs there, so cancel again rather than telling the person it stopped.
+- Every `start()`, `code()`, `cancel()` and `signOut()` fires
+  `Tetrix\AiBridge\Events\MachineCliAuthAttempted` (user, connection, operation, provider, attempt,
+  outcome, duration, and `method` for a start) and writes one info log line `AI Bridge: CLI
+  sign-in <op>`. Outcome `ok` means the request was taken, not that the machine is signed in.
+- How an attempt ended is `Tetrix\AiBridge\Events\MachineCliAuthFinished` (connection, provider,
+  attempt, operation `sign_in` or `sign_out`, method, outcome `done` or `failed`, reason), fired
+  once per attempt in the serve process, also when nobody polls `state()`: by the machine's
+  result, a time limit, a cancel or a machine that went away. Match it on `attempt` to know who
+  asked. Its listeners run in the serve process's event loop, so keep them short or queue them,
+  and never call `AiBridge::cliAuth()` from one. A restart of the serve process forgets a running
+  attempt without firing it.
 - The code passes through Laravel's HTTP client: keep request loggers away from
   `/api/cli-auth/code`, and keep the field out of your own request logging.
 
@@ -1459,15 +1469,25 @@ if ($auth->supportsMethod($connection, 'token')) {
     $auth->start($connection, 'claude', 'token'); // claude setup-token; the key stays on the machine
 }
 
-$auth->signOut($connection); // poll state() for done or failed
+if ($auth->supportsSignOut($connection)) {
+    $auth->signOut($connection); // poll state() for done or failed
+}
 ```
+
+`supportsMethod($connection, 'token')` is also false on a machine that cannot run it (no
+pseudo-terminal, as on Windows) and while the machine is not connected, so it does not by itself
+mean that the bridge needs updating: `supportsSignOut()` true with `token` false is a machine that
+cannot, `supported()` true with `supportsSignOut()` false is an older bridge. A sign-out ends a
+sign-in that still waits for its link or code; while a code is checked it answers
+`already_running`. The state of a sign-out has `operation: sign_out` and no `method`.
 
 The hello's `providers[]` then says how the CLI is signed in (`auth_method`: `login`, `token` or
 `null`) and, for a key the bridge saved, until when (`auth_expires_at`).
 
 The sign-in made last is the one the machine uses. `environment_key` as the reason of a failure
 means that a key in the bridge's own environment stands in the way, which only somebody on the
-machine can remove.
+machine can remove. `save_failed` means the machine could not keep the new sign-in: starting again
+does not help, and the machine's log says why.
 
 The person signs in at Anthropic themselves, in the unmodified CLI's own flow; the one-time code
 passes through your application, a password or key never does. Anthropic has not approved this:

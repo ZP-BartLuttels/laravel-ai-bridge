@@ -8,12 +8,13 @@ use Illuminate\Foundation\Events\Dispatchable;
 
 /**
  * A step of the CLI's own sign-in on a person's machine was asked for through
- * AiBridge::cliAuth(): a start, a code, a cancel or a sign-out, whatever its outcome. Reading the state fires
- * nothing.
+ * AiBridge::cliAuth(): a start, a code, a cancel or a sign-out, whatever its outcome. Reading the
+ * state fires nothing.
  *
- * For a host to keep an audit trail of who signed a machine's CLI in. Never carries the link or
+ * For a host to keep an audit trail of who asked for what. `ok` means the request was taken, not
+ * that the machine is signed in or out: MachineCliAuthFinished says how the attempt ended. Never carries the link or
  * the code. `$outcome` is `ok`, or the answer's code (`already_running`, `expired`, `wrong_code`,
- * `not_supported`, `cli_auth_unsupported`, `not_connected`, `send_failed`, `unreachable`).
+ * `not_supported`, `update_needed`, `cli_auth_unsupported`, `not_connected`, `send_failed`, `unreachable`).
  *
  * Fired in the process that called AiBridge::cliAuth(), after the answer; `$userId` is the
  * signed-in user there, or null (a queued job, a console command).

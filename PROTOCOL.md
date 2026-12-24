@@ -2245,8 +2245,10 @@ What the vendor allows, and what this project reads into it, is in the bridge's 
 ("Claude: relaying a sign-in"): the vendor has not approved it, and a host decides for itself
 whether to offer it.
 
-Revision 2 (`cli_auth: {revision: 2}`, capability `cli_auth_token`) adds the sign-in for a year
-and signing out. `cli_auth_start` may carry `method: "token"`: the bridge runs `claude setup-token`
+Revision 2 (`cli_auth: {revision: 2, methods?}`) adds the sign-in for a year (capability
+`cli_auth_token`) and signing out (capability `cli_auth_sign_out`). `methods` lists the ways this
+machine can run, `login` and `token`: a machine without a pseudo-terminal leaves `token` out and
+does not get `cli_auth_token`. Absent, as from an earlier revision 2 build, it means both. `cli_auth_start` may carry `method: "token"`: the bridge runs `claude setup-token`
 in a pseudo-terminal of its own and keeps the key it prints on the machine, in its token file; the
 key never travels over the connection. `providers[]` may then carry `auth_method` (`login`,
 `token` or `null`) and `auth_expires_at` (ISO 8601 UTC, the bridge's own count of saved plus 365
@@ -2263,7 +2265,8 @@ normal sign-in, so the serve process refuses `method: "token"` and the sign-out 
 - `cli_auth_cancel {provider, attempt}`: stop the attempt.
 - `cli_auth_start` gains `method` (revision 2): `login` (absent means `login`) or `token`.
 - `cli_auth_sign_out {provider, attempt}` (revision 2): sign the CLI out on the machine, its key
-  and its own sign-in; answered with one `cli_auth_result`.
+  and its own sign-in; answered with one `cli_auth_result`. A sign-in that still waits for its link
+  or code is stopped first, `cancelled`, without a `cli_auth_cancel`.
 
 ### Bridge → Server
 
@@ -2272,42 +2275,56 @@ normal sign-in, so the serve process refuses `method: "token"` and the sign-out 
 - `cli_auth_result {provider, attempt, ok, reason?}`: exactly one per attempt. `reason` is one of
   `wrong_code`, `expired`, `cancelled`, `already_running`, `not_supported`, `environment_key` (a key
   in the bridge's own environment wins over any sign-in and cannot be removed from here: whoever set
-  it on the machine removes it there), `failed`. A reason this package does not know reads `failed`.
+  it on the machine removes it there), `save_failed` (the machine could not keep the new sign-in:
+  starting again does not help, its log says why), `failed`. A reason this package does not know reads `failed`.
 
 ### The serve process and the PHP API
 
 The serve process keeps the attempt in memory only (`CliAuth\CliAuthAttempts`), one per
 connection, with the state `waiting_link`, `waiting_code`, `checking`, `done` or `failed`. A frame
 for another attempt is ignored; a link that is not `https://` fails the attempt. No link within 60
-seconds fails it (`failed`), and so does no answer within 150 seconds of a code or a sign-out; a running attempt on a machine that is gone is reported `failed` with
-reason `offline`.
+seconds fails it (`failed`), and so does no answer within 150 seconds of a code or a sign-out; a
+running attempt on a machine that is gone is reported `failed` with reason `offline`. The serve
+process checks these every second, also when nobody reads the state, and before it takes a frame.
+
+When an attempt ends, for any of these reasons or the machine's own, the serve process fires
+`MachineCliAuthFinished` once: `connectionId`, `provider`, `attempt`, `operation` (`sign_in` or
+`sign_out`), `method` (null for a sign-out), `outcome` (`done` or `failed`) and `reason`. A
+restart of the serve process forgets a running attempt without an event.
 
 Internal API (relay token):
 
 - `POST /api/cli-auth/start {provider, method?}`: answers at once `{ok, attempt, method,
   operation: sign_in, state: waiting_link}`; 409 `already_running`, 409 `cli_auth_unsupported`,
-  409 `update_needed` (`method: token` on a revision 1 bridge), 404 `not_connected`, 400
-  `not_supported` (another provider or method).
+  409 `update_needed` (`method: token` on a revision 1 bridge), 409 `not_supported` (`method:
+  token` on a machine whose `methods` leave it out), 404 `not_connected`, 400 `not_supported`
+  (another provider or method), 502 `send_failed`.
 - `POST /api/cli-auth/sign-out {provider}`: sends `cli_auth_sign_out` and answers at once
-  `{ok, attempt, operation: sign_out, state: checking}`; poll the state for `done` or `failed`.
-  409 `update_needed` on a revision 1 bridge, 409 `already_running` while a sign-in runs.
-- `GET /api/cli-auth/state`: `{ok, state, attempt?, provider?, reason?, authorization_url?,
-  expires_at?}`, `state: none` when nothing ran. The link is present only in `waiting_code`.
+  `{ok, attempt, method: null, operation: sign_out, state: checking}`; poll the state for `done` or
+  `failed`. A sign-in in `waiting_link` or `waiting_code` ends `cancelled` and the sign-out goes
+  ahead; 409 `already_running` while a code is checked or another sign-out runs. 409
+  `update_needed` on a revision 1 bridge, 502 `send_failed` when it could not be sent (on a short
+  drop a waiting sign-in is then left as it is).
+- `GET /api/cli-auth/state`: `{ok, state, attempt?, provider?, method?, operation?, reason?,
+  authorization_url?, expires_at?}`, `state: none` when nothing ran. The link is present only in `waiting_code`.
 - `POST /api/cli-auth/code {attempt, code}`: sends `cli_auth_code` and answers `state: checking`;
   409 `expired` when the attempt is not waiting for a code, 400 `wrong_code` for a code that is
   empty, longer than 4096 bytes, more than one line or with a control character.
 - `POST /api/cli-auth/cancel {attempt?}`: sends `cli_auth_cancel` for a running attempt and
   answers `failed` with reason `cancelled`; a finished attempt and a sign-out are left as they are.
+  502 `send_failed` when the bridge could not be told: the attempt goes on as it was, and can be
+  cancelled again.
   When the sign-in had just succeeded on the machine the cancel comes too late there: the next
   `providers_update` says so (`signed_in`).
 
 `AiBridge::cliAuth()` (`CliAuth\MachineCliAuth`), for a `Connection` the caller already
 resolved through its own scope: `supported($connection)`, `supportsMethod($connection,
-$method)`, `start($connection, $provider = 'claude', $method = 'login')`, `state($connection)`,
+$method)`, `supportsSignOut($connection)`, `start($connection, $provider = 'claude', $method = 'login')`, `state($connection)`,
 `code($connection, $attempt, $code)`, `cancel($connection, $attempt = null)` and
 `signOut($connection, $provider = 'claude')`. Each answers `{ok, ...}` and never throws; every
 start, code, cancel and sign-out fires `MachineCliAuthAttempted` (with `method` for a start) and
 writes one info log line `AI Bridge: CLI sign-in <op>`, never with the link, the code or a key.
+These record what was asked for; `MachineCliAuthFinished` says how it ended.
 See decisions 0013 and 0014.
 
 ---

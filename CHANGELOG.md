@@ -18,12 +18,19 @@ tetrixdev/laravel-ai-bridge. This file starts with 0.16.0-RC1.
   logged or stored (decision 0013).
 - **The sign-in for a year and signing out (`hello.cli_auth` revision 2).** `cli_auth_start`
   carries `method` (`login` or `token`), new frame `cli_auth_sign_out`; a hello with revision 2
-  adds the capability `cli_auth_token`. `POST /api/cli-auth/start` accepts `method` (409
+  adds the capabilities `cli_auth_sign_out` and `cli_auth_token`, the latter not when
+  `cli_auth.methods` leaves `token` out (then 409 `not_supported`). `POST /api/cli-auth/start` accepts `method` (409
   `update_needed` for `token` on a revision 1 bridge), new `POST /api/cli-auth/sign-out`.
-  `AiBridge::cliAuth()` gains `supportsMethod()` and `signOut()`; `start()` takes a method.
+  `AiBridge::cliAuth()` gains `supportsMethod()`, `supportsSignOut()` and `signOut()`; `start()` takes a method.
   `MachineCliAuthAttempted` carries `method`. `providers[].auth_method` and `auth_expires_at` pass
   through as the bridge sends them. The key stays on the machine (decision 0014). Reason
-  `environment_key`: a key in the bridge's own environment stands in the way of a sign-in.
+  `environment_key`: a key in the bridge's own environment stands in the way of a sign-in. Reason
+  `save_failed`: the machine could not keep the new sign-in. A sign-out ends a sign-in that still
+  waits for its link or code (`cancelled`) and has `method: null`.
+- **Event `MachineCliAuthFinished`**: fired in the serve process once per sign-in or sign-out, when
+  it ends for any reason (the machine's result, a time limit, a cancel, a machine that went away),
+  whether or not anybody reads the state. The time limits are checked every second. A cancel that
+  could not be sent answers `send_failed` and leaves the attempt running.
 
 ## [0.28.1] — 2026-12-01
 

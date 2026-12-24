@@ -27,13 +27,21 @@ command and relay the link and the code (its `hello.cli_auth`).
   loses it harmlessly (the person starts again, and the bridge then ends the forgotten attempt).
 - The link is returned by the state endpoint only while the attempt waits for the code. The code
   is passed to the bridge unchanged and kept nowhere. Neither appears in a log line or an event.
-- Every start, code and cancel fires `MachineCliAuthAttempted` and writes one log line, so a host
-  can keep an audit trail of who signed a machine's CLI in.
+- Every start, code, cancel and sign-out fires `MachineCliAuthAttempted` and writes a log line in
+  the web process: an audit trail of who asked for what, not of what succeeded.
+- How an attempt ended is a second event, `MachineCliAuthFinished`, fired by the serve process
+  once per attempt for any reason. The serve process applies the time limits on its one-second
+  timer, so an attempt nobody polls (a closed browser tab) still ends and is still reported.
+- An attempt is only called `cancelled` once the cancel went out. When it could not, the answer is
+  `send_failed` and the attempt goes on, because the machine goes on with it too.
 
 ## Consequences
 
 - A host shows the link, a code field and the outcome; the host decides who may start a sign-in
   for which machine.
-- An attempt cannot be followed across serve process restarts, or across several serve processes.
+- An attempt cannot be followed across serve process restarts, or across several serve processes;
+  one that a restart forgets fires no `MachineCliAuthFinished`.
+- Listeners of `MachineCliAuthFinished` run in the serve process's event loop. One that throws is
+  logged and ignored; a slow one holds up every bridge, so a host queues the work.
 - The code travels through Laravel's HTTP client from the web process to the serve process, so a
   host keeps outgoing request recorders away from `/api/cli-auth/code`.

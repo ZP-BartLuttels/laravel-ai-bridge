@@ -13,6 +13,7 @@ use React\Socket\ConnectionInterface;
 use Tetrix\AiBridge\Auth\TokenManager;
 use Tetrix\AiBridge\CliAuth\CliAuthAttempts;
 use Tetrix\AiBridge\Events\MachineCliAuthAttempted;
+use Tetrix\AiBridge\Events\MachineCliAuthFinished;
 use Tetrix\AiBridge\Facades\AiBridge;
 use Tetrix\AiBridge\Models\Connection;
 use Tetrix\AiBridge\Protocol\MessageTypes;
@@ -37,13 +38,17 @@ function cliAuthRig(): object
     $rig->server = new BridgeWebSocketServer($rig->manager, $rig->handler, app(TokenManager::class));
 
     $rig->sent = [];
+    $rig->canSend = true;
     $rig->manager->setSendCallback(function (mixed $conn, array $payload) use ($rig): bool {
+        if (! $rig->canSend) {
+            return false;
+        }
         $rig->sent[] = $payload;
 
         return true;
     });
 
-    foreach (['on' => ['cli_auth' => ['revision' => 1]], 'off' => [], 'year' => ['cli_auth' => ['revision' => 2]]] as $name => $fields) {
+    foreach (['on' => ['cli_auth' => ['revision' => 1]], 'off' => [], 'year' => ['cli_auth' => ['revision' => 2]], 'login' => ['cli_auth' => ['revision' => 2, 'methods' => ['login']]], 'zero' => ['cli_auth' => ['revision' => 0]]] as $name => $fields) {
         $rig->manager->addConnection("key-{$name}", "conn-{$name}", "socket-{$name}");
         $rig->handler->handleMessage("conn-{$name}", null, json_encode(['type' => 'hello', 'version' => '0.1', 'providers' => []] + $fields));
     }
@@ -77,6 +82,19 @@ function cliAuthCall(object $rig, string $method, string $path, array $body = []
     (new ReflectionMethod(BridgeWebSocketServer::class, 'handleHttpRequest'))->invoke($rig->server, $tcp, $request);
 
     return $out->response;
+}
+
+/** The connection row behind a key of the rig, and every MachineCliAuthFinished from here on. */
+function cliAuthFinished(string $key): object
+{
+    $seen = new stdClass();
+    $seen->id = (int) Connection::create(['type' => Connection::TYPE_BRIDGE, 'connection_key' => $key, 'name' => 'laptop'])->id;
+    $seen->events = [];
+    Event::listen(MachineCliAuthFinished::class, function (MachineCliAuthFinished $e) use ($seen) {
+        $seen->events[] = [$e->connectionId, $e->provider, $e->attempt, $e->operation, $e->method, $e->outcome, $e->reason];
+    });
+
+    return $seen;
 }
 
 describe('the hello', function () {
@@ -287,13 +305,80 @@ describe('the sign-in for a year and signing out (revision 2)', function () {
         expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-year')['body'])->toMatchArray(['state' => 'done', 'operation' => 'sign_out']);
     });
 
-    it('refuses a sign-out on a revision 1 bridge and while a sign-in runs', function () {
+    it('refuses a sign-out on a revision 1 bridge, while a code is checked and while signing out', function () {
         $rig = cliAuthRig();
 
         expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-on')['body']['code'])->toBe('update_needed');
 
-        cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-year');
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-year')['body']['attempt'];
+        ($rig->from)('conn-year', ['type' => 'cli_auth_required', 'attempt' => $attempt, 'authorization_url' => CLI_AUTH_LINK]);
+        cliAuthCall($rig, 'POST', '/api/cli-auth/code', ['attempt' => $attempt, 'code' => CLI_AUTH_CODE], 'key-year');
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year'))->status->toBe(409)->body->code->toBe('already_running')
+            ->and(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-year')['body'])->toMatchArray(['attempt' => $attempt, 'state' => 'checking']);
+
+        ($rig->from)('conn-year', ['type' => 'cli_auth_result', 'attempt' => $attempt, 'ok' => true]);
+        cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year');
         expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year')['body']['code'])->toBe('already_running');
+    });
+
+    it('signs out over a sign-in that still waits, which ends cancelled', function (bool $withLink) {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-year');
+        $signIn = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-year')['body']['attempt'];
+        if ($withLink) {
+            ($rig->from)('conn-year', ['type' => 'cli_auth_required', 'attempt' => $signIn, 'authorization_url' => CLI_AUTH_LINK]);
+        }
+
+        $out = cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year');
+        expect($out['status'])->toBe(200)->and($out['body'])->toMatchArray(['state' => 'checking', 'operation' => 'sign_out'])
+            ->and($out['body']['attempt'])->not->toBe($signIn)
+            ->and(end($rig->sent))->toBe(['type' => 'cli_auth_sign_out', 'provider' => 'claude', 'attempt' => $out['body']['attempt']])
+            ->and($seen->events)->toBe([[$seen->id, 'claude', $signIn, 'sign_in', 'token', 'failed', 'cancelled']]);
+
+        ($rig->from)('conn-year', ['type' => 'cli_auth_result', 'attempt' => $signIn, 'ok' => false, 'reason' => 'cancelled']);
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-year')['body'])->toMatchArray(['state' => 'checking', 'operation' => 'sign_out'])
+            ->and($seen->events)->toHaveCount(1);
+    })->with(['before the link' => [false], 'with the link out' => [true]]);
+
+    it('leaves a waiting sign-in as it is when the machine is on a short drop and the sign-out cannot go out', function () {
+        $rig = cliAuthRig();
+        $rig->manager->addConnection('key-drop', 'conn-drop', 'socket-drop');
+        $rig->handler->handleMessage('conn-drop', null, json_encode(['type' => 'hello', 'version' => '0.1', 'providers' => [], 'cli_auth' => ['revision' => 2], 'capabilities' => ['reliable_delivery' => true]]));
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'], 'key-drop')['body']['attempt'];
+        $rig->manager->removeConnection('key-drop', 'websocket_closed');
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-drop'))->status->toBe(502)->body->code->toBe('send_failed')
+            ->and(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-drop')['body'])->toMatchArray(['attempt' => $attempt, 'state' => 'waiting_link']);
+    });
+
+    it('gives a sign-out no method', function () {
+        $rig = cliAuthRig();
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year')['body'])->toMatchArray(['method' => null, 'operation' => 'sign_out'])
+            ->and(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-year')['body']['method'])->toBeNull();
+    });
+
+    it('offers the year only where the machine can run it, and the sign-out from revision 2', function (array $cliAuth, bool $token, bool $signOut) {
+        $capabilities = MessageHandler::bridgeInfoFromHello(['cli_auth' => $cliAuth])['capabilities'];
+
+        expect(in_array('cli_auth', $capabilities, true))->toBeTrue()
+            ->and(in_array('cli_auth_token', $capabilities, true))->toBe($token)
+            ->and(in_array('cli_auth_sign_out', $capabilities, true))->toBe($signOut);
+    })->with([
+        'revision 1' => [['revision' => 1], false, false],
+        'revision 1 that lists token' => [['revision' => 1, 'methods' => ['login', 'token']], false, false],
+        'revision 2 without methods' => [['revision' => 2], true, true],
+        'revision 2 with both' => [['revision' => 2, 'methods' => ['login', 'token']], true, true],
+        'revision 2, login only' => [['revision' => 2, 'methods' => ['login']], false, true],
+        'revision 2, methods not a list' => [['revision' => 2, 'methods' => 'token'], false, true],
+    ]);
+
+    it('sends nothing for a year to a machine that cannot run it, and still signs it out', function () {
+        $rig = cliAuthRig();
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-login'))->status->toBe(409)->body->code->toBe('not_supported')
+            ->and($rig->sent)->toBe([])
+            ->and(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-login')['status'])->toBe(200);
     });
 });
 
@@ -319,12 +404,51 @@ describe('an attempt that ends late or oddly', function () {
             ->and($rig->sent)->toHaveCount(1);
     });
 
-    it('passes on why a key in the bridge\'s own environment stands in the way', function () {
+    it('passes on why the machine could not finish', function (string $reason) {
         $rig = cliAuthRig();
         $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
-        ($rig->from)('conn-on', ['type' => 'cli_auth_result', 'attempt' => $attempt, 'ok' => false, 'reason' => 'environment_key']);
+        ($rig->from)('conn-on', ['type' => 'cli_auth_result', 'attempt' => $attempt, 'ok' => false, 'reason' => $reason]);
 
-        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body'])->toMatchArray(['state' => 'failed', 'reason' => 'environment_key']);
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body'])->toMatchArray(['state' => 'failed', 'reason' => $reason]);
+    })->with(['environment_key', 'save_failed']);
+
+    it('does not say cancelled when the cancel could not be sent, and can cancel again', function () {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+
+        $rig->canSend = false;
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/cancel', ['attempt' => $attempt]))->status->toBe(502)->body->code->toBe('send_failed')
+            ->and(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body'])->toMatchArray(['attempt' => $attempt, 'state' => 'waiting_link']);
+
+        $rig->canSend = true;
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/cancel', ['attempt' => $attempt])['body'])->toMatchArray(['state' => 'failed', 'reason' => 'cancelled']);
+    });
+
+    it('sends no cancel to a bridge that came back without cli_auth', function () {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        $rig->manager->addConnection('key-on', 'conn-older', 'socket-older');
+        ($rig->from)('conn-older', ['type' => 'hello', 'version' => '0.1', 'providers' => []]);
+        $rig->sent = [];
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/cancel', ['attempt' => $attempt])['body']['code'])->toBe('send_failed')
+            ->and($rig->sent)->toBe([]);
+    });
+
+    it('starts nothing on a bridge that announced no usable revision', function () {
+        $rig = cliAuthRig();
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'], 'key-zero')['body']['code'])->toBe('cli_auth_unsupported')
+            ->and($rig->sent)->toBe([]);
+    });
+
+    it('holds the time limits against a frame that comes in before anybody looked', function () {
+        $rig = cliAuthRig();
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        $rig->now += CliAuthAttempts::LINK_TIMEOUT + 1;
+        ($rig->from)('conn-on', ['type' => 'cli_auth_required', 'attempt' => $attempt, 'authorization_url' => CLI_AUTH_LINK]);
+
+        expect(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body'])->toMatchArray(['state' => 'failed', 'reason' => 'failed']);
     });
 
     it('never sends a code with a control character, which a terminal would act on', function (string $code) {
@@ -335,6 +459,106 @@ describe('an attempt that ends late or oddly', function () {
         expect(cliAuthCall($rig, 'POST', '/api/cli-auth/code', ['attempt' => $attempt, 'code' => $code])['body']['code'])->toBe('wrong_code')
             ->and($rig->sent)->toHaveCount(1);
     })->with(["abc\x03def", "\x1b[2Jabc"]);
+});
+
+describe('MachineCliAuthFinished', function () {
+    it('fires once with the machine\'s result, also when nobody reads the state', function (array $result, string $outcome, ?string $reason) {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-year');
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude', 'method' => 'token'], 'key-year')['body']['attempt'];
+        ($rig->from)('conn-year', ['type' => 'cli_auth_result', 'attempt' => $attempt] + $result);
+        ($rig->from)('conn-year', ['type' => 'cli_auth_result', 'attempt' => $attempt] + $result);
+        cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-year');
+        $rig->server->tickCliAuth();
+
+        expect($seen->events)->toBe([[$seen->id, 'claude', $attempt, 'sign_in', 'token', $outcome, $reason]]);
+    })->with([
+        'done' => [['ok' => true], 'done', null],
+        'save_failed' => [['ok' => false, 'reason' => 'save_failed'], 'failed', 'save_failed'],
+        'a reason it does not know' => [['ok' => false, 'reason' => 'brand_new'], 'failed', 'failed'],
+    ]);
+
+    it('names a sign-out as such, without a method', function () {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-year');
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-year')['body']['attempt'];
+        ($rig->from)('conn-year', ['type' => 'cli_auth_result', 'attempt' => $attempt, 'ok' => true]);
+
+        expect($seen->events)->toBe([[$seen->id, 'claude', $attempt, 'sign_out', null, 'done', null]]);
+    });
+
+    it('fires for a cancel', function () {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-on');
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        cliAuthCall($rig, 'POST', '/api/cli-auth/cancel', ['attempt' => $attempt]);
+        cliAuthCall($rig, 'POST', '/api/cli-auth/cancel', ['attempt' => $attempt]);
+
+        expect($seen->events)->toBe([[$seen->id, 'claude', $attempt, 'sign_in', 'login', 'failed', 'cancelled']]);
+    });
+
+    it('fires from the timer when a time limit passes', function (bool $withLink, int $seconds, string $reason) {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-on');
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['body']['attempt'];
+        if ($withLink) {
+            ($rig->from)('conn-on', ['type' => 'cli_auth_required', 'attempt' => $attempt, 'authorization_url' => CLI_AUTH_LINK]);
+        }
+        $rig->now += $seconds;
+        $rig->server->tickCliAuth();
+        expect($seen->events)->toBe([]);
+
+        $rig->now++;
+        $rig->server->tickCliAuth();
+        $rig->server->tickCliAuth();
+        expect($seen->events)->toBe([[$seen->id, 'claude', $attempt, 'sign_in', 'login', 'failed', $reason]]);
+    })->with([
+        'no link' => [false, CliAuthAttempts::LINK_TIMEOUT, 'failed'],
+        'no code' => [true, CliAuthAttempts::ATTEMPT_TIMEOUT + 15, 'expired'],
+    ]);
+
+    it('fires from the timer when the machine is gone, also when its key is a number', function () {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('4711');
+        $rig->manager->addConnection('4711', 'conn-number', 'socket-number');
+        ($rig->from)('conn-number', ['type' => 'hello', 'version' => '0.1', 'providers' => [], 'cli_auth' => ['revision' => 1]]);
+        $attempt = cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'], '4711')['body']['attempt'];
+        Connection::query()->delete();
+        $rig->manager->removeConnection('4711');
+        $rig->server->tickCliAuth();
+
+        expect($seen->events)->toBe([[$seen->id, 'claude', $attempt, 'sign_in', 'login', 'failed', 'offline']]);
+    });
+
+    it('fires for a start that could not be sent', function () {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-on');
+        $rig->canSend = false;
+
+        expect(cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['status'])->toBe(502)
+            ->and($seen->events)->toHaveCount(1)->and($seen->events[0][6])->toBe('offline');
+    });
+
+    it('keeps serving when a listener and the log handler throw', function () {
+        $rig = cliAuthRig();
+        $calls = 0;
+        Connection::create(['type' => Connection::TYPE_BRIDGE, 'connection_key' => 'key-on', 'name' => 'laptop']);
+        Connection::create(['type' => Connection::TYPE_BRIDGE, 'connection_key' => 'key-year', 'name' => 'desktop']);
+        Event::listen(MachineCliAuthFinished::class, function () use (&$calls) {
+            $calls++;
+            throw new RuntimeException('listener broke');
+        });
+        Log::listen(fn () => throw new RuntimeException('log broke'));
+        cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude']);
+        cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'], 'key-year');
+        $rig->now += CliAuthAttempts::LINK_TIMEOUT + 1;
+        $rig->server->tickCliAuth();
+        $rig->server->tickCliAuth();
+
+        expect($calls)->toBe(2)
+            ->and(cliAuthCall($rig, 'GET', '/api/cli-auth/state')['body']['state'])->toBe('failed')
+            ->and(cliAuthCall($rig, 'POST', '/api/cli-auth/start', ['provider' => 'claude'])['status'])->toBe(200);
+    });
 });
 
 describe('AiBridge::cliAuth(), revision 2', function () {
@@ -350,6 +574,16 @@ describe('AiBridge::cliAuth(), revision 2', function () {
         'login on revision 1' => [['cli_auth'], 'login', true],
         'token on revision 1' => [['cli_auth'], 'token', false],
         'token on revision 2' => [['cli_auth', 'cli_auth_token'], 'token', true],
+    ]);
+
+    it('supports a sign-out only when a connected bridge announced it', function (array $status, bool $supported) {
+        Http::fake(['*/api/status' => Http::response($status)]);
+
+        expect(AiBridge::cliAuth()->supportsSignOut($this->connection))->toBe($supported);
+    })->with([
+        'announced' => [['connected' => true, 'providers' => [], 'bridge' => ['capabilities' => ['cli_auth', 'cli_auth_sign_out']]], true],
+        'revision 1' => [['connected' => true, 'providers' => [], 'bridge' => ['capabilities' => ['cli_auth']]], false],
+        'off' => [['connected' => false], false],
     ]);
 
     it('relays the method and the sign-out, with the method in the event and the log line', function () {
