@@ -9,7 +9,8 @@ use Illuminate\Foundation\Events\Dispatchable;
 /**
  * A sign-in or a sign-out of the CLI on a person's machine ended, for any reason: the machine's
  * result, a time limit, a cancel, or a machine that went away. Fired once per attempt, whether or
- * not anybody reads the state. An attempt that runs while the serve process stops fires nothing.
+ * not anybody reads the state. An attempt that runs while the serve process stops fires nothing,
+ * and neither does one of a connection without a row in ai_bridge_connections.
  *
  * Fired in the serve process, so there is no signed-in user: match `$attempt` to the
  * MachineCliAuthAttempted of the start or the sign-out for who asked. A listener holds up every

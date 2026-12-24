@@ -30,7 +30,8 @@ tetrixdev/laravel-ai-bridge. This file starts with 0.16.0-RC1.
 - **Event `MachineCliAuthFinished`**: fired in the serve process once per sign-in or sign-out, when
   it ends for any reason (the machine's result, a time limit, a cancel, a machine that went away),
   whether or not anybody reads the state. The time limits are checked every second. A cancel that
-  could not be sent answers `send_failed` and leaves the attempt running.
+  could not be sent answers `send_failed` and leaves the attempt running. A start or a sign-out that
+  could not be sent answers `send_failed` with its `attempt`, the one the event carries.
 
 ## [0.28.1] — 2026-12-01
 

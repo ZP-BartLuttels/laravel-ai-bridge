@@ -2290,7 +2290,8 @@ process checks these every second, also when nobody reads the state, and before 
 When an attempt ends, for any of these reasons or the machine's own, the serve process fires
 `MachineCliAuthFinished` once: `connectionId`, `provider`, `attempt`, `operation` (`sign_in` or
 `sign_out`), `method` (null for a sign-out), `outcome` (`done` or `failed`) and `reason`. A
-restart of the serve process forgets a running attempt without an event.
+restart of the serve process forgets a running attempt without an event, and an attempt of a
+connection without a row in `ai_bridge_connections` ends with a log line only.
 
 Internal API (relay token):
 
@@ -2298,13 +2299,13 @@ Internal API (relay token):
   operation: sign_in, state: waiting_link}`; 409 `already_running`, 409 `cli_auth_unsupported`,
   409 `update_needed` (`method: token` on a revision 1 bridge), 409 `not_supported` (`method:
   token` on a machine whose `methods` leave it out), 404 `not_connected`, 400 `not_supported`
-  (another provider or method), 502 `send_failed`.
+  (another provider or method), 502 `send_failed` with the `attempt` that ended.
 - `POST /api/cli-auth/sign-out {provider}`: sends `cli_auth_sign_out` and answers at once
   `{ok, attempt, method: null, operation: sign_out, state: checking}`; poll the state for `done` or
   `failed`. A sign-in in `waiting_link` or `waiting_code` ends `cancelled` and the sign-out goes
   ahead; 409 `already_running` while a code is checked or another sign-out runs. 409
-  `update_needed` on a revision 1 bridge, 502 `send_failed` when it could not be sent (on a short
-  drop a waiting sign-in is then left as it is).
+  `update_needed` on a revision 1 bridge, 502 `send_failed` when it could not be sent, with the
+  `attempt` that ended (on a short drop a waiting sign-in is left as it is and there is none).
 - `GET /api/cli-auth/state`: `{ok, state, attempt?, provider?, method?, operation?, reason?,
   authorization_url?, expires_at?}`, `state: none` when nothing ran. The link is present only in `waiting_code`.
 - `POST /api/cli-auth/code {attempt, code}`: sends `cli_auth_code` and answers `state: checking`;

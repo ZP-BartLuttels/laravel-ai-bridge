@@ -16,7 +16,7 @@ use Tetrix\AiBridge\Support\BridgeLog;
  * States: `waiting_link` (sent, no link yet), `waiting_code` (the link is out), `checking` (the
  * code went in), `done` and `failed` (with `reason`). The link is held only while the state is
  * `waiting_code`; the code is never held at all. Every attempt that ends, for whatever reason,
- * fires MachineCliAuthFinished once.
+ * fires MachineCliAuthFinished once, except one of a connection that has no row (logged only).
  */
 class CliAuthAttempts
 {

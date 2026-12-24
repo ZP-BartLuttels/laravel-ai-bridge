@@ -1479,7 +1479,7 @@ class BridgeWebSocketServer
 
         if (! $this->connectionManager->sendToUser($userId, $frame)) {
             $this->cliAuthAttempts()->finish($userId, 'offline');
-            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
+            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.', 'attempt' => $attempt['attempt']]);
 
             return;
         }
@@ -1598,7 +1598,7 @@ class BridgeWebSocketServer
 
         if (! $this->connectionManager->sendToUser($userId, ['type' => MessageTypes::CLI_AUTH_SIGN_OUT, 'provider' => $provider, 'attempt' => $attempt['attempt']])) {
             $this->cliAuthAttempts()->finish($userId, 'offline');
-            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.']);
+            $this->httpResponse($tcpConnection, 502, ['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write to the bridge.', 'attempt' => $attempt['attempt']]);
 
             return;
         }

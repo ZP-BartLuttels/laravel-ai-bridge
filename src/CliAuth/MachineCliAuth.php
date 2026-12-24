@@ -78,7 +78,8 @@ class MachineCliAuth
 
     /**
      * Start the CLI's sign-in, `login` (its own) or `token` (for a year). Answers at once with
-     * `{ok, attempt, state: waiting_link}`; poll state() for the link.
+     * `{ok, attempt, state: waiting_link}`; poll state() for the link. A `send_failed` names its
+     * `attempt` too, the one MachineCliAuthFinished carries.
      *
      * @return array<string, mixed>
      */
@@ -94,7 +95,8 @@ class MachineCliAuth
     /**
      * Sign the CLI out on the machine: its key for a year and its own sign-in. Answers at once
      * with `{ok, attempt, state: checking}`; poll state() for `done` or `failed`. Ends a sign-in
-     * that still waits for its link or code; `already_running` while a code is checked.
+     * that still waits for its link or code; `already_running` while a code is checked. A
+     * `send_failed` names its `attempt` when there was one.
      *
      * @return array<string, mixed>
      */
@@ -233,6 +235,7 @@ class MachineCliAuth
             'ok' => false,
             'code' => is_string($json['code'] ?? null) ? $json['code'] : 'unreachable',
             'error' => is_string($json['error'] ?? null) ? $json['error'] : 'The bridge server answered '.$response->status().'.',
+            ...(is_string($json['attempt'] ?? null) ? ['attempt' => $json['attempt']] : []),
         ];
     }
 }

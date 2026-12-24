@@ -257,6 +257,21 @@ describe('AiBridge::cliAuth()', function () {
         Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/api/cli-auth/state') && $r->method() === 'GET');
     });
 
+    it('names the attempt of a start and a sign-out that could not be sent, in the answer and in the event', function () {
+        Http::fake([
+            '*/api/cli-auth/start' => Http::response(['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write.', 'attempt' => 'cla-1'], 502),
+            '*/api/cli-auth/sign-out' => Http::response(['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write.', 'attempt' => 'cla-2'], 502),
+        ]);
+        $events = [];
+        Event::listen(MachineCliAuthAttempted::class, function (MachineCliAuthAttempted $e) use (&$events) {
+            $events[] = [$e->operation, $e->attempt, $e->outcome];
+        });
+
+        expect(AiBridge::cliAuth()->start($this->connection))->toBe(['ok' => false, 'code' => 'send_failed', 'error' => 'Could not write.', 'attempt' => 'cla-1'])
+            ->and(AiBridge::cliAuth()->signOut($this->connection)['attempt'])->toBe('cla-2')
+            ->and($events)->toBe([['start', 'cla-1', 'send_failed'], ['sign_out', 'cla-2', 'send_failed']]);
+    });
+
     it('answers unreachable when the serve process cannot be reached', function () {
         Http::fake(['*/api/cli-auth/start' => fn () => throw new \Illuminate\Http\Client\ConnectionException('down')]);
 
@@ -350,6 +365,19 @@ describe('the sign-in for a year and signing out (revision 2)', function () {
         expect(cliAuthCall($rig, 'POST', '/api/cli-auth/sign-out', ['provider' => 'claude'], 'key-drop'))->status->toBe(502)->body->code->toBe('send_failed')
             ->and(cliAuthCall($rig, 'GET', '/api/cli-auth/state', [], 'key-drop')['body'])->toMatchArray(['attempt' => $attempt, 'state' => 'waiting_link']);
     });
+
+    it('answers a start and a sign-out it could not send with their attempt, the one of MachineCliAuthFinished', function (string $path, string $operation) {
+        $rig = cliAuthRig();
+        $seen = cliAuthFinished('key-year');
+        $rig->canSend = false;
+
+        $out = cliAuthCall($rig, 'POST', $path, ['provider' => 'claude'], 'key-year');
+        expect($out)->status->toBe(502)->body->code->toBe('send_failed')
+            ->and($out['body']['attempt'] ?? null)->toBeString()
+            ->and($seen->events)->toHaveCount(1)
+            ->and($seen->events[0][2])->toBe($out['body']['attempt'])
+            ->and($seen->events[0][3])->toBe($operation);
+    })->with([['/api/cli-auth/start', 'sign_in'], ['/api/cli-auth/sign-out', 'sign_out']]);
 
     it('gives a sign-out no method', function () {
         $rig = cliAuthRig();
